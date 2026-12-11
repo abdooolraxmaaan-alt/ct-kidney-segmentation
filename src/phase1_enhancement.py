@@ -1,17 +1,21 @@
 """
-phase1_enhancement.py - Phase 1: CT preprocessing and spatial / frequency enhancement.
+phase1_enhancement.py - Phase 1: normalisation and six enhancement algorithms.
 
 Phase 1 covers:
-    1. HU window, normalised to 8-bit 0-255             -> apply_hu_window
-    2. edge-preserving filter vs standard smoothing      -> anisotropic_diffusion_perona_malik vs median_filter
-       CLAHE vs histogram equalisation                   -> clahe_enhancement vs histogram_equalisation
-    3. 2D DFT log-magnitude spectrum                     -> dft_log_magnitude_spectrum
-       homomorphic filter                                -> gaussian_high_emphasis_filter, homomorphic_filter
-    4. PSNR and CNR                                      -> see metrics.py
+    0. normalise the slice to 8-bit 0-255 by contrast stretching -> normalise_by_contrast_stretching
+    then SIX algorithms, each applied SEPARATELY to the normalised slice (never chained):
+    1. global histogram equalisation                  -> histogram_equalisation
+    2. CLAHE                                          -> clahe_enhancement
+    3. Perona-Malik anisotropic diffusion             -> anisotropic_diffusion_perona_malik
+    4. median filter                                  -> median_filter
+    5. Gaussian low-pass filter (frequency domain)    -> gaussian_lowpass_filter
+    6. homomorphic filter (frequency domain)          -> homomorphic_filter
+    plus the 2D DFT log-magnitude spectrum            -> dft_log_magnitude_spectrum
+    PSNR and CNR for each                             -> see metrics.py
 
-The chain actually used by the pipeline is enhance_slice().
-Every setting comes from config.py and was chosen on TRAINING patients only
-(scripts/step2_compare_enhancement.py).
+apply_phase1_algorithm() runs any one of the six; enhance_slice() runs the one whose
+output goes to Phase 2. Every setting comes from config.py and was chosen on TRAINING
+patients only (scripts/step2_compare_enhancement.py).
 
 Textbook references ("Textbook: Ch. N") are to Gonzalez, R. C., & Woods, R. E. (2018).
 Digital image processing (4th ed., US edition). Pearson.
@@ -24,35 +28,84 @@ import config
 
 
 # -----------------------------------------------------------------------------
-# 1. HU window
+# 0. Normalisation
 # -----------------------------------------------------------------------------
-def apply_hu_window(hu_slice: np.ndarray,
-                    level: float = config.HU_WINDOW_LEVEL,
-                    width: float = config.HU_WINDOW_WIDTH) -> np.ndarray:
-    """Clip raw Hounsfield Units to a soft-tissue window and stretch it to 0-255.
+def normalise_by_contrast_stretching(raw_slice: np.ndarray,
+                                     lower_limit: float | None = None,
+                                     upper_limit: float | None = None) -> np.ndarray:
+    """Stretch a slice linearly to the full 8-bit range 0-255 (contrast stretching).
+
+        output = (value - lower_limit) / (upper_limit - lower_limit) * 255
+
+    By default the limits are the slice's OWN lowest and highest values (full range):
+    the lowest value becomes 0, the highest 255, and nothing is clipped. No fixed
+    numbers are used (no HU window), so the same step works on a raw CT slice and on a
+    0-255 greyscale image such as a PNG (one that already spans 0-255 comes back unchanged).
+    If limits are given, values outside them are clipped to 0 or 255.
 
     Inputs:
-        hu_slice: 2D array of raw HU values.
-        level, width: window centre and width in HU (see config).
+        raw_slice: 2D array of the image's own grey values (any range).
+        lower_limit, upper_limit: optional stretch limits; default = the slice's min and max.
     Outputs:
-        2D uint8 image: HU <= level - width/2 -> 0, HU >= level + width/2 -> 255,
-        linear in between.
-    Textbook: Ch. 3 (Intensity Transformations and Spatial Filtering) - contrast stretching / intensity windowing.
+        2D uint8 image in 0-255 (all zeros if the slice is completely flat).
+    Textbook: Ch. 3 (Intensity Transformations and Spatial Filtering) - contrast stretching.
     """
-    # WHY a window: CT spans about -1000 (air) to +3000 HU (dense bone/metal). Mapping
-    # all of that to 0-255 would squeeze every soft tissue (kidney, liver, muscle,
-    # roughly -100..250 HU) into a handful of grey levels.
-    lowest_hu = level - width / 2
-    highest_hu = level + width / 2
-    clipped = np.clip(hu_slice, lowest_hu, highest_hu)
+    values = raw_slice.astype(np.float64)
+    if lower_limit is None:
+        lower_limit = values.min()
+    if upper_limit is None:
+        upper_limit = values.max()
+    if upper_limit <= lower_limit:
+        # A flat image has no contrast to stretch; avoid dividing by zero.
+        return np.zeros(values.shape, dtype=np.uint8)
 
-    # Linear stretch: lowest_hu -> 0, highest_hu -> 255.
-    scaled = (clipped - lowest_hu) / (highest_hu - lowest_hu) * 255.0
-    return np.round(scaled).astype(np.uint8)
+    clipped = np.clip(values, lower_limit, upper_limit)
+    stretched = (clipped - lower_limit) / (upper_limit - lower_limit) * 255.0
+    return np.round(stretched).astype(np.uint8)
 
 
 # -----------------------------------------------------------------------------
-# 2a. Noise removal: anisotropic diffusion vs median
+# 1-2. Contrast: global histogram equalisation and CLAHE
+# -----------------------------------------------------------------------------
+def histogram_equalisation(image: np.ndarray) -> np.ndarray:
+    """Global histogram equalisation: remap grey levels so the histogram is roughly flat.
+
+    Every grey level v is sent to 255 * CDF(v), so crowded grey levels get spread apart.
+    One mapping is used for the whole image.
+
+    Inputs:
+        image: 2D uint8 normalised slice.
+    Outputs:
+        2D uint8 equalised image.
+    Textbook: Ch. 3 (Intensity Transformations and Spatial Filtering) - histogram equalisation.
+    """
+    return cv2.equalizeHist(image)
+
+
+def clahe_enhancement(image: np.ndarray,
+                      clip_limit: float = config.CLAHE_CLIP_LIMIT,
+                      tile_grid: tuple[int, int] = config.CLAHE_TILE_GRID) -> np.ndarray:
+    """Contrast Limited Adaptive Histogram Equalisation.
+
+    Equalises each tile separately (local contrast), but clips each tile's histogram
+    at clip_limit first so that noise in flat areas is not blown up. Tiles are blended
+    with bilinear interpolation so no tile borders show.
+
+    Inputs:
+        image: 2D uint8 normalised slice.
+        clip_limit, tile_grid: see config (CLAHE_*).
+    Outputs:
+        2D uint8 enhanced image.
+    Textbook: Ch. 3 (Intensity Transformations and Spatial Filtering) - local histogram processing.
+        CLAHE: Zuiderveld, K. (1994). Contrast limited adaptive histogram equalization.
+        In P. S. Heckbert (Ed.), Graphics gems IV (pp. 474-485). Academic Press.
+    """
+    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tuple(tile_grid))
+    return clahe.apply(image)
+
+
+# -----------------------------------------------------------------------------
+# 3-4. Spatial smoothing: anisotropic diffusion and median
 # -----------------------------------------------------------------------------
 def perona_malik_conduction(gradient: np.ndarray, kappa: float, conduction: int) -> np.ndarray:
     """How much "heat" may flow across a given intensity difference.
@@ -97,7 +150,7 @@ def anisotropic_diffusion_perona_malik(image: np.ndarray,
     Written by hand with numpy (no library call) so every step can be explained.
 
     Inputs:
-        image: 2D uint8 windowed slice.
+        image: 2D uint8 normalised slice.
         iterations: number of update steps (more = smoother).
         kappa: edge threshold in grey levels (see perona_malik_conduction).
         gamma: step size, must be <= 0.25 for the 4-neighbour scheme to be stable.
@@ -150,7 +203,7 @@ def median_filter(image: np.ndarray, kernel_size: int = config.MEDIAN_KERNEL_SIZ
     The standard baseline that anisotropic diffusion is compared against.
 
     Inputs:
-        image: 2D uint8 windowed slice.
+        image: 2D uint8 normalised slice.
         kernel_size: odd window side length (see config).
     Outputs:
         2D uint8 smoothed image.
@@ -160,47 +213,7 @@ def median_filter(image: np.ndarray, kernel_size: int = config.MEDIAN_KERNEL_SIZ
 
 
 # -----------------------------------------------------------------------------
-# 2b. Contrast: global histogram equalisation vs CLAHE
-# -----------------------------------------------------------------------------
-def histogram_equalisation(image: np.ndarray) -> np.ndarray:
-    """Global histogram equalisation: remap grey levels so the histogram is roughly flat.
-
-    Every grey level v is sent to 255 * CDF(v), so crowded grey levels get spread apart.
-    One mapping is used for the whole image.
-
-    Inputs:
-        image: 2D uint8 image.
-    Outputs:
-        2D uint8 equalised image.
-    Textbook: Ch. 3 (Intensity Transformations and Spatial Filtering) - histogram equalisation.
-    """
-    return cv2.equalizeHist(image)
-
-
-def clahe_enhancement(image: np.ndarray,
-                      clip_limit: float = config.CLAHE_CLIP_LIMIT,
-                      tile_grid: tuple[int, int] = config.CLAHE_TILE_GRID) -> np.ndarray:
-    """Contrast Limited Adaptive Histogram Equalisation on the windowed soft-tissue slice.
-
-    Equalises each tile separately (local contrast), but clips each tile's histogram
-    at clip_limit first so that noise in flat areas is not blown up. Tiles are blended
-    with bilinear interpolation so no tile borders show.
-
-    Inputs:
-        image: 2D uint8 windowed slice.
-        clip_limit, tile_grid: see config.
-    Outputs:
-        2D uint8 enhanced image.
-    Textbook: Ch. 3 (Intensity Transformations and Spatial Filtering) - local histogram processing.
-        CLAHE: Zuiderveld, K. (1994). Contrast limited adaptive histogram equalization.
-        In P. S. Heckbert (Ed.), Graphics gems IV (pp. 474-485). Academic Press.
-    """
-    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tuple(tile_grid))
-    return clahe.apply(image)
-
-
-# -----------------------------------------------------------------------------
-# 3. Frequency domain: DFT spectrum and homomorphic filter
+# 5-6. Frequency domain: DFT spectrum, Gaussian low-pass and homomorphic filter
 # -----------------------------------------------------------------------------
 def dft_log_magnitude_spectrum(image: np.ndarray) -> np.ndarray:
     """Compute the 2D Discrete Fourier Transform and return its centred log-magnitude spectrum.
@@ -215,6 +228,86 @@ def dft_log_magnitude_spectrum(image: np.ndarray) -> np.ndarray:
     """
     spectrum = np.fft.fftshift(np.fft.fft2(image.astype(np.float64)))
     return np.log1p(np.abs(spectrum))
+
+
+def distance_from_spectrum_centre_squared(shape: tuple[int, int]) -> np.ndarray:
+    """D(u, v)^2: squared distance of every frequency from the centre of a shifted spectrum.
+
+    Both frequency filters are defined in terms of D (low frequencies near the centre,
+    high frequencies far from it).
+
+    Inputs:
+        shape: (rows, cols) of the image.
+    Outputs:
+        2D float array of D^2, same shape as the image, centred like fftshift output.
+    Textbook: Ch. 4 (Filtering in the Frequency Domain) - distance D(u, v) in filter transfer functions.
+    """
+    rows, cols = shape
+    u = np.arange(rows) - rows // 2
+    v = np.arange(cols) - cols // 2
+    v_grid, u_grid = np.meshgrid(v, u)
+    return (u_grid ** 2 + v_grid ** 2).astype(np.float64)
+
+
+def filter_in_frequency_domain(image: np.ndarray, transfer_function: np.ndarray) -> np.ndarray:
+    """Apply a frequency-domain filter H(u, v) to an image.
+
+        image -> DFT -> shift zero frequency to the centre -> multiply by H
+              -> shift back -> inverse DFT -> real part
+
+    No zero padding: the slice is air on every side, so the wrap-around that the DFT
+    assumes only joins air to air.
+
+    Inputs:
+        image: 2D array (float or uint8).
+        transfer_function: 2D H(u, v), same shape, centred like fftshift output.
+    Outputs:
+        2D float filtered image. The imaginary part is only rounding error (both filters
+        are symmetric about the centre), so only the real part is kept.
+    Textbook: Ch. 4 (Filtering in the Frequency Domain) - steps for filtering in the frequency domain.
+    """
+    spectrum = np.fft.fftshift(np.fft.fft2(image.astype(np.float64)))
+    filtered_spectrum = spectrum * transfer_function
+    return np.real(np.fft.ifft2(np.fft.ifftshift(filtered_spectrum)))
+
+
+def gaussian_lowpass_transfer_function(shape: tuple[int, int],
+                                       cutoff_d0: float = config.GAUSSIAN_LOWPASS_CUTOFF_D0) -> np.ndarray:
+    """Build the Gaussian low-pass filter H(u, v) = exp(-D^2 / (2 * D0^2)).
+
+    H = 1 at the centre (the image's average brightness is kept), falls to 0.61 at
+    D = D0 and smoothly towards 0 for high frequencies. Being smooth (no sharp cut-off),
+    it causes no ringing, unlike an ideal low-pass filter.
+
+    Inputs:
+        shape: (rows, cols) of the image.
+        cutoff_d0: D0 in frequency pixels (config.GAUSSIAN_LOWPASS_CUTOFF_D0).
+    Outputs:
+        2D float array H, centred like fftshift output.
+    Textbook: Ch. 4 (Filtering in the Frequency Domain) - Gaussian lowpass filters.
+    """
+    return np.exp(-distance_from_spectrum_centre_squared(shape) / (2.0 * cutoff_d0 ** 2))
+
+
+def gaussian_lowpass_filter(image: np.ndarray,
+                            cutoff_d0: float = config.GAUSSIAN_LOWPASS_CUTOFF_D0) -> np.ndarray:
+    """Smooth an image by removing high frequencies with a Gaussian low-pass filter.
+
+    Noise is mostly high-frequency, so attenuating high frequencies reduces it; organ
+    edges are high-frequency too, so too small a D0 blurs them (checked with the
+    edge-strength ratio in step 2).
+
+    Inputs:
+        image: 2D uint8 normalised slice.
+        cutoff_d0: D0 in frequency pixels (see config).
+    Outputs:
+        2D uint8 smoothed image. H(0, 0) = 1 and H >= 0, so the result is a weighted
+        average of the input and stays within 0-255; it is only rounded.
+    Textbook: Ch. 4 (Filtering in the Frequency Domain) - Gaussian lowpass filters.
+    """
+    transfer_function = gaussian_lowpass_transfer_function(image.shape, cutoff_d0)
+    smoothed = filter_in_frequency_domain(image, transfer_function)
+    return np.clip(np.round(smoothed), 0, 255).astype(np.uint8)
 
 
 def gaussian_high_emphasis_filter(shape: tuple[int, int],
@@ -234,37 +327,10 @@ def gaussian_high_emphasis_filter(shape: tuple[int, int],
         gamma_low, gamma_high, cutoff_d0, sharpness_c: see config (HOMOMORPHIC_*).
     Outputs:
         2D float array H, same shape as the image, centred like fftshift output.
-    Textbook: Ch. 4 (Filtering in the Frequency Domain) - Gaussian filter transfer functions.
+    Textbook: Ch. 4 (Filtering in the Frequency Domain) - homomorphic filtering, Gaussian high-emphasis transfer function.
     """
-    rows, cols = shape
-    # Frequency coordinates measured from the centre of the shifted spectrum.
-    u = np.arange(rows) - rows // 2
-    v = np.arange(cols) - cols // 2
-    v_grid, u_grid = np.meshgrid(v, u)
-    distance_squared = u_grid ** 2 + v_grid ** 2
-
+    distance_squared = distance_from_spectrum_centre_squared(shape)
     return (gamma_high - gamma_low) * (1 - np.exp(-sharpness_c * distance_squared / cutoff_d0 ** 2)) + gamma_low
-
-
-def rescale_to_uint8(image: np.ndarray,
-                     percentiles: tuple[float, float] = config.HOMOMORPHIC_OUTPUT_PERCENTILES) -> np.ndarray:
-    """Stretch a float image back to 0-255, ignoring a few extreme pixels.
-
-    The low/high percentiles map to 0/255 and anything beyond is clipped. Using
-    percentiles instead of the exact min/max stops a handful of overshoot pixels
-    (e.g. at the body/air border) from squashing every other grey level.
-
-    Inputs:
-        image: 2D float image.
-        percentiles: (low, high) in percent.
-    Outputs:
-        2D uint8 image.
-    """
-    low_value, high_value = np.percentile(image, percentiles)
-    if high_value <= low_value:
-        return np.zeros(image.shape, dtype=np.uint8)
-    stretched = (np.clip(image, low_value, high_value) - low_value) / (high_value - low_value) * 255.0
-    return np.round(stretched).astype(np.uint8)
 
 
 def homomorphic_filter(image: np.ndarray,
@@ -278,16 +344,17 @@ def homomorphic_filter(image: np.ndarray,
     frequencies), reflectance/detail changes quickly (high frequencies). Taking the
     log turns the product into a sum, so one filter can treat them separately:
 
-        log -> FFT -> multiply by H(u, v) -> inverse FFT -> exp
+        log -> DFT -> multiply by H(u, v) -> inverse DFT -> exp
 
     gamma_low < 1 flattens slow gradients across the abdomen; gamma_high > 1
     sharpens detail.
 
     Inputs:
-        image: 2D uint8 slice.
+        image: 2D uint8 normalised slice.
         gamma_low, gamma_high, cutoff_d0, sharpness_c: see config (HOMOMORPHIC_*).
     Outputs:
-        2D uint8 filtered image (rescaled to 0-255 with rescale_to_uint8).
+        2D uint8 filtered image, stretched back to 0-255 with the same full-range
+        contrast stretching as the normalisation (so H = 1 returns the input unchanged).
     Reference:
         Oppenheim, A. V., Schafer, R. W., & Stockham, T. G. (1968). Nonlinear
         filtering of multiplied and convolved signals. Proceedings of the IEEE,
@@ -295,70 +362,60 @@ def homomorphic_filter(image: np.ndarray,
         Gonzalez, R. C., & Woods, R. E. (2018). Digital image processing
         (4th ed., US edition). Pearson. (Section on homomorphic filtering.)
     """
-    # log(1 + x) instead of log(x): black air pixels are 0 and log(0) is undefined.
+    # log(1 + x) instead of log(x): black pixels are 0 and log(0) is undefined.
     log_image = np.log1p(image.astype(np.float64))
 
-    # FFT, shifted so zero frequency is in the centre (matches how H is built).
-    spectrum = np.fft.fftshift(np.fft.fft2(log_image))
-
     high_emphasis = gaussian_high_emphasis_filter(image.shape, gamma_low, gamma_high, cutoff_d0, sharpness_c)
-    filtered_spectrum = spectrum * high_emphasis
+    filtered_log_image = filter_in_frequency_domain(log_image, high_emphasis)
 
-    # Back to the image domain. The imaginary part is only rounding error (H is
-    # symmetric), so we keep the real part.
-    filtered_log_image = np.real(np.fft.ifft2(np.fft.ifftshift(filtered_spectrum)))
-
-    # exp(x) - 1 undoes log(1 + x).
+    # exp(x) - 1 undoes log(1 + x). gamma_low != 1 changes the overall brightness, so
+    # the result is stretched back to 0-255 (from its own min and max, like the input).
     filtered_image = np.expm1(filtered_log_image)
-    return rescale_to_uint8(filtered_image)
+    return normalise_by_contrast_stretching(filtered_image)
 
 
 # -----------------------------------------------------------------------------
-# Final chain used by the pipeline
+# Running the algorithms
 # -----------------------------------------------------------------------------
-def enhance_before_contrast(hu_slice: np.ndarray) -> np.ndarray:
-    """First three stages of the chain: window -> anisotropic diffusion -> homomorphic filter.
+def apply_phase1_algorithm(normalised_image: np.ndarray, algorithm: str) -> np.ndarray:
+    """Run ONE of the six Phase 1 algorithms on the normalised slice, with its config.py settings.
 
-    Split out so step 3 can compute it once per slice and then try each contrast step.
-    """
-    windowed = apply_hu_window(hu_slice)
-    denoised = anisotropic_diffusion_perona_malik(windowed)
-    return homomorphic_filter(denoised)
-
-
-def apply_contrast_step(image: np.ndarray, method: str = config.SEGMENTATION_CONTRAST) -> np.ndarray:
-    """Last stage of the chain: "clahe", "histeq" (global histogram equalisation) or "none".
-
-    Which one is used was decided by segmentation Dice on the training patients (step 3).
-    """
-    if method == "clahe":
-        return clahe_enhancement(image)
-    if method == "histeq":
-        return histogram_equalisation(image)
-    if method == "none":
-        return image
-    raise ValueError('contrast method must be "clahe", "histeq" or "none"')
-
-
-def enhance_slice(hu_slice: np.ndarray, contrast_method: str = config.SEGMENTATION_CONTRAST) -> np.ndarray:
-    """The enhancement chain the segmentation uses: window -> diffusion -> homomorphic -> contrast step.
-
-    Why this order:
-      1. Window first: every later step works on 8-bit grey levels, and the window
-         decides which HU range those 256 levels describe.
-      2. Anisotropic diffusion BEFORE the homomorphic filter: the homomorphic filter
-         boosts high frequencies (gamma_high > 1), and CT noise is high-frequency.
-         Denoising first means it sharpens organ edges, not noise.
-      3. Homomorphic before the contrast step: it evens out slow brightness changes,
-         so CLAHE's per-tile equalisation is not driven by them.
-      4. Contrast step last (CLAHE / HE / none, chosen by segmentation Dice in step 3):
-         it sets the final contrast the segmentation sees. Placed earlier, its noise
-         amplification would be fed into the other filters.
+    The algorithms are alternatives, never chained: each one gets the normalised slice
+    itself as input.
 
     Inputs:
-        hu_slice: 2D raw HU slice.
-        contrast_method: "clahe", "histeq" or "none" (default from config).
+        normalised_image: 2D uint8 output of normalise_by_contrast_stretching.
+        algorithm: one of config.PHASE1_ALGORITHMS.
+    Outputs:
+        2D uint8 enhanced image.
+    """
+    if algorithm == "histogram_equalisation":
+        return histogram_equalisation(normalised_image)
+    if algorithm == "clahe":
+        return clahe_enhancement(normalised_image)
+    if algorithm == "anisotropic_diffusion":
+        return anisotropic_diffusion_perona_malik(normalised_image)
+    if algorithm == "median":
+        return median_filter(normalised_image)
+    if algorithm == "gaussian_lowpass":
+        return gaussian_lowpass_filter(normalised_image)
+    if algorithm == "homomorphic":
+        return homomorphic_filter(normalised_image)
+    raise ValueError(f"unknown Phase 1 algorithm {algorithm!r}; expected one of {config.PHASE1_ALGORITHMS}")
+
+
+def enhance_slice(raw_slice: np.ndarray,
+                  algorithm: str | None = config.PHASE1_ALGORITHM_FOR_SEGMENTATION) -> np.ndarray:
+    """Phase 1 as the pipeline uses it: normalise, then the ONE algorithm chosen for Phase 2.
+
+    Inputs:
+        raw_slice: 2D array of the image's own grey values (raw CT values or a 0-255 image).
+        algorithm: which of the six (default config.PHASE1_ALGORITHM_FOR_SEGMENTATION,
+            chosen by PSNR + CNR on the training slices in step 2).
     Outputs:
         2D uint8 enhanced image fed into Phase 2.
     """
-    return apply_contrast_step(enhance_before_contrast(hu_slice), contrast_method)
+    if algorithm is None:
+        raise ValueError("config.PHASE1_ALGORITHM_FOR_SEGMENTATION is not set yet "
+                         "(it is chosen in scripts/step2_compare_enhancement.py)")
+    return apply_phase1_algorithm(normalise_by_contrast_stretching(raw_slice), algorithm)

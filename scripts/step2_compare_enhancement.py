@@ -1,43 +1,49 @@
 """
-Step 2 - compare the Phase 1 enhancement methods and choose their settings.
+Step 2 - Phase 1: normalise every slice, tune the six enhancement algorithms, compare them.
 
 Run from the project folder:  .venv/bin/python scripts/step2_compare_enhancement.py
 
-Every choice is made on the 8 TRAINING patients (48 slices). The stages are tuned
-in the same order as the final chain, each on the output of the previous winner:
+Every slice is first normalised to 0-255 by full-range contrast stretching. The six
+algorithms are then each applied SEPARATELY to the normalised slice (never chained):
 
-    1. HU window          3 windows compared by CNR
-    2. noise removal      Perona-Malik (kappa x iterations x conduction) vs median (3, 5, 7)
-                          winner = highest CNR that keeps >= 90% of the kidney edge strength
-    3. homomorphic filter gamma_low x gamma_high x D0, winner = highest CNR
-    4. contrast           CLAHE (clip limit x tile grid) vs global histogram equalisation
+    0. normalisation check  full range vs stretch limits from the slice's own percentiles
+                            (grey levels the kidney keeps, kidney pixels clipped, CNR)
+    1. tuning, on the 48 TRAINING slices only:
+         histogram equalisation   no settings
+         CLAHE                    clip limit x tile grid                 -> highest CNR
+         anisotropic diffusion    kappa x iterations x conduction        -> highest CNR that keeps
+         median                   kernel 3, 5, 7                            >= 90% of the kidney
+         Gaussian low-pass        cut-off D0                                edge strength
+         homomorphic              gamma_low x gamma_high x D0            -> highest CNR
+       The winners must be copied into config.py (the script flags any difference).
+    2. comparison: the six algorithms with the config.py settings on the training AND
+       test slices - mean (and median) PSNR, CNR and edge ratio per split and over all
+       72 images. Test numbers are reported only, never used to choose anything.
 
-The settings found here must then be copied into config.py (the script prints
-them and warns if config.py differs). The final chain is then run with config.py
-on the training AND the test patients; test numbers are reported separately and
-never used to choose anything.
-
-Metrics (src/metrics.py):
-    CNR  = |mean(kidney) - mean(ring around kidney)| / std(ring)       higher = better
-    PSNR = closeness to the windowed input (NOT a noise-removal score)  higher = less changed
-    edge ratio = kidney-boundary gradient after / before                 < 1 = edges blurred
+Metrics (src/metrics.py), each against the normalised slice:
+    CNR  = |mean(kidney) - mean(ring around kidney)| / std(ring)          higher = kidney stands out more
+    PSNR = 10 log10(255^2 / MSE(normalised, output)), in dB                 higher = output closer to the input
+    edge ratio = kidney-boundary gradient after / before                    < 1 = edges blurred
 
 Outputs:
-    results/tables/step2_window_comparison.csv
-    results/tables/step2_denoising_comparison.csv
-    results/tables/step2_frequency_comparison.csv
-    results/tables/step2_contrast_comparison.csv
-    results/tables/step2_final_chain_test_results.csv
-    results/figures/step2_window_comparison.png
-    results/figures/step2_denoising_comparison.png      (with zoom on the kidney edge)
+    results/tables/step2_normalisation_check.csv
+    results/tables/step2_tuning.csv                  every candidate setting, training summary
+    results/tables/step2_phase1_comparison.csv       the six algorithms: train / test / all
+    results/tables/step2_phase1_per_slice.csv
+    results/figures/step2_normalisation.png
+    results/figures/step2_six_algorithms_train_example.png
+    results/figures/step2_six_algorithms_hard_test_example.png
+    results/figures/step2_smoothing_comparison.png   (kidney-edge zoom + what each filter removed)
     results/figures/step2_diffusion_sweep.png
-    results/figures/step2_he_vs_clahe.png               (with histograms)
-    results/figures/step2_homomorphic_spectrum.png      (spectra before/after + filter shape)
-    results/figures/step2_full_chain_train_example.png
-    results/figures/step2_full_chain_case22_test.png
+    results/figures/step2_lowpass_and_median_sweep.png
+    results/figures/step2_he_vs_clahe.png            (with histograms)
+    results/figures/step2_frequency_filters.png      (spectra before/after + filter shapes)
+    results/figures/step2_psnr_vs_cnr.png
 """
 
+import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -56,22 +62,34 @@ from src import data_loading, metrics  # noqa: E402
 from src import phase1_enhancement as enh  # noqa: E402
 
 METRIC_COLUMNS = ["cnr", "psnr", "edge_ratio"]
+SMOOTHING_ALGORITHMS = ["anisotropic_diffusion", "median", "gaussian_lowpass"]
+DISPLAY_NAMES = {
+    "normalised_input": "normalised input (reference)",
+    "histogram_equalisation": "histogram equalisation",
+    "clahe": "CLAHE",
+    "anisotropic_diffusion": "anisotropic diffusion",
+    "median": "median filter",
+    "gaussian_lowpass": "Gaussian low-pass",
+    "homomorphic": "homomorphic filter",
+}
 
 
 # =============================================================================
 # Helpers
 # =============================================================================
-def load_slices_with_rings(split: str) -> list[dict]:
-    """Load one split and add the CNR background ring to every slice."""
+def load_normalised_slices(split: str) -> list[dict]:
+    """Load one split, add its normalised image and the CNR background ring to every slice."""
     slices = data_loading.load_split(split)
     for slice_data in slices:
+        slice_data["normalised"] = enh.normalise_by_contrast_stretching(slice_data["hu"])
         slice_data["ring"] = metrics.make_background_ring(slice_data["ground_truth"], config.CNR_BACKGROUND_RING_PX)
+        slice_data["split"] = split
     return slices
 
 
-def score_image(image: np.ndarray, reference: np.ndarray, slice_data: dict) -> dict:
-    """CNR of the image, plus PSNR and edge-strength ratio relative to the reference image."""
-    kidney = slice_data["ground_truth"]
+def score_image(image: np.ndarray, slice_data: dict) -> dict:
+    """CNR of the image, plus PSNR and edge-strength ratio relative to the normalised slice."""
+    reference, kidney = slice_data["normalised"], slice_data["ground_truth"]
     return {
         "cnr": metrics.cnr(image, kidney, slice_data["ring"]),
         "psnr": metrics.psnr(reference, image),
@@ -81,12 +99,11 @@ def score_image(image: np.ndarray, reference: np.ndarray, slice_data: dict) -> d
 
 
 def summarise(per_slice: pd.DataFrame, group_columns: list[str], metric_columns: list[str]) -> pd.DataFrame:
-    """Mean, standard deviation and median of each metric over slices, one row per setting."""
-    # Median is reported too, and used to pick winners (config.SELECTION_STATISTIC): a few
-    # slices whose background ring is almost all clipped fat get huge CNRs that dominate the mean.
-    summary = per_slice.groupby(group_columns, sort=False, dropna=False)[metric_columns].agg(["mean", "std", "median"])
+    """Mean, standard deviation and median of each metric over slices, one row per group."""
+    grouped = per_slice.groupby(group_columns, sort=False, dropna=False)
+    summary = grouped[metric_columns].agg(["mean", "std", "median"])
     summary.columns = [f"{metric}_{statistic}" for metric, statistic in summary.columns]
-    summary.insert(0, "n_slices", per_slice.groupby(group_columns, sort=False, dropna=False).size())
+    summary.insert(0, "n_slices", grouped.size())
     return summary.reset_index()
 
 
@@ -131,399 +148,482 @@ def show(axis, image, title, box=None, **imshow_options) -> None:
         row0, row1, col0, col1 = box
         image = image[row0:row1, col0:col1]
     imshow_options.setdefault("cmap", "gray")
+    if imshow_options["cmap"] == "gray" and image.dtype == np.uint8:
+        # Show 8-bit images on the fixed 0-255 scale, so differences in contrast are visible.
+        imshow_options.setdefault("vmin", 0)
+        imshow_options.setdefault("vmax", 255)
     axis.imshow(image, **imshow_options)
     axis.set_title(title, fontsize=8)
     axis.axis("off")
 
 
-def best_row(table: pd.DataFrame, metric: str = "cnr") -> pd.Series:
-    """Row with the highest training score, using config.SELECTION_STATISTIC (median)."""
-    return table.loc[table[f"{metric}_{config.SELECTION_STATISTIC}"].idxmax()]
+def outline_kidney(axis, kidney_mask: np.ndarray, box=None) -> None:
+    """Thin green ground-truth outline, so the image underneath stays visible."""
+    if box is not None:
+        kidney_mask = kidney_mask[box[0]:box[1], box[2]:box[3]]
+    axis.contour(kidney_mask, levels=[0.5], colors=config.GROUND_TRUTH_CONTOUR_COLOUR, linewidths=0.6)
 
 
-def window_bounds_to_level_width(lowest_hu: float, highest_hu: float) -> tuple[float, float]:
-    """Convert a window written as [lowest, highest] HU into (level, width)."""
-    return (lowest_hu + highest_hu) / 2, highest_hu - lowest_hu
+def psnr_text(value: float) -> str:
+    """PSNR for a figure title ("inf" when the output equals the input)."""
+    return "inf" if np.isinf(value) else f"{value:.1f} dB"
 
 
 # =============================================================================
-# 1. HU window
+# 0. Normalisation check
 # =============================================================================
-def compare_windows(train_slices: list[dict]) -> tuple[pd.DataFrame, tuple[float, float]]:
-    """Score each candidate window on the training slices; return the table and the best window.
+def check_normalisation(train_slices: list[dict]) -> pd.DataFrame:
+    """Compare full-range stretching with stretch limits from each slice's own percentiles.
 
-    Besides CNR we record how much of the kidney / ring is clipped to pure black or
-    white, because CNR can only change between windows through clipping (a linear
-    stretch alone leaves CNR unchanged).
+    For each option and training slice: how many raw units one grey level spans, how
+    many distinct grey levels the kidney occupies, the spread of the kidney's grey
+    levels (5th-95th percentile), how much of the kidney is clipped to white, and the
+    CNR before (raw values) and after (8-bit). A linear stretch cannot change CNR by
+    itself, so any change comes from rounding to 256 levels or from clipping.
     """
     rows = []
-    for lowest_hu, highest_hu in config.HU_WINDOW_CANDIDATES:
-        level, width = window_bounds_to_level_width(lowest_hu, highest_hu)
-        for slice_data in train_slices:
-            windowed = enh.apply_hu_window(slice_data["hu"], level, width)
-            kidney_values = windowed[slice_data["ground_truth"]]
-            ring_values = windowed[slice_data["ring"]]
+    for slice_data in train_slices:
+        raw, kidney, ring = slice_data["hu"], slice_data["ground_truth"], slice_data["ring"]
+        options = {"full range (min-max)": (float(raw.min()), float(raw.max()))}
+        for low_percent, high_percent in config.NORMALISATION_PERCENTILE_CANDIDATES:
+            low, high = np.percentile(raw, (low_percent, high_percent))
+            options[f"percentiles {low_percent}-{high_percent}"] = (float(low), float(high))
+
+        cnr_raw = metrics.cnr(raw, kidney, ring)
+        for option, (low, high) in options.items():
+            normalised = enh.normalise_by_contrast_stretching(raw, low, high)
+            kidney_levels = normalised[kidney]
+            cnr_8bit = metrics.cnr(normalised, kidney, ring)
             rows.append({
-                "window": f"[{lowest_hu}, {highest_hu}]", "level": level, "width": width,
-                "cnr": metrics.cnr(windowed, slice_data["ground_truth"], slice_data["ring"]),
-                "kidney_clipped_white_pct": 100 * np.mean(kidney_values == 255),
-                "kidney_clipped_black_pct": 100 * np.mean(kidney_values == 0),
-                "ring_clipped_black_pct": 100 * np.mean(ring_values == 0),
+                "option": option,
+                "raw_units_per_grey_level": (high - low) / 255,
+                "kidney_distinct_grey_levels": len(np.unique(kidney_levels)),
+                "kidney_grey_level_spread_p5_p95": np.percentile(kidney_levels, 95) - np.percentile(kidney_levels, 5),
+                "kidney_mean_grey_level": kidney_levels.mean(),
+                "kidney_clipped_white_pct": 100 * np.mean(kidney_levels == 255),
+                "cnr_raw": cnr_raw,
+                "cnr_8bit": cnr_8bit,
+                "cnr_change_pct": 100 * (cnr_8bit / cnr_raw - 1),
             })
     per_slice = pd.DataFrame(rows)
-    table = summarise(per_slice, ["window", "level", "width"],
-                      ["cnr", "kidney_clipped_white_pct", "kidney_clipped_black_pct", "ring_clipped_black_pct"])
-    best = best_row(table)
-    return table, (float(best["level"]), float(best["width"]))
+    grouped = per_slice.groupby("option", sort=False)
+    table = grouped.median()
+    table.columns = [f"{column}_median" for column in table.columns]
+    table["kidney_distinct_grey_levels_min"] = grouped["kidney_distinct_grey_levels"].min()
+    table["kidney_clipped_white_pct_max"] = grouped["kidney_clipped_white_pct"].max()
+    table["cnr_change_pct_worst"] = grouped["cnr_change_pct"].min()
+    return table.reset_index()
 
 
 # =============================================================================
-# 2. Noise removal
+# 1. Tuning (training slices only)
 # =============================================================================
-def compare_denoising(train_slices: list[dict], windowed: list[np.ndarray]) -> pd.DataFrame:
-    """Run every median kernel and every diffusion setting on every training slice."""
-    rows = []
-    for slice_data, image in zip(train_slices, windowed):
-        for kernel in config.MEDIAN_KERNEL_CANDIDATES:
-            result = enh.median_filter(image, kernel)
-            rows.append({"method": "median", "setting": f"kernel {kernel}", "kernel": kernel,
-                         **score_image(result, image, slice_data)})
-        for conduction in config.ANISO_CONDUCTION_CANDIDATES:
-            for kappa in config.ANISO_KAPPA_CANDIDATES:
-                for iterations in config.ANISO_ITERATION_CANDIDATES:
-                    result = enh.anisotropic_diffusion_perona_malik(image, iterations, kappa,
-                                                                     config.ANISO_GAMMA, conduction)
-                    rows.append({"method": "anisotropic diffusion",
+def candidate_settings() -> list[dict]:
+    """Every (algorithm, setting) tried during tuning, with its parameters."""
+    settings = [{"algorithm": "histogram_equalisation", "setting": "global (no settings)"}]
+    for clip_limit in config.CLAHE_CLIP_CANDIDATES:
+        for tiles in config.CLAHE_TILE_CANDIDATES:
+            settings.append({"algorithm": "clahe", "setting": f"clip {clip_limit}, tiles {tiles[0]}x{tiles[1]}",
+                             "clip_limit": clip_limit, "tiles": tiles[0]})
+    for conduction in config.ANISO_CONDUCTION_CANDIDATES:
+        for kappa in config.ANISO_KAPPA_CANDIDATES:
+            for iterations in config.ANISO_ITERATION_CANDIDATES:
+                settings.append({"algorithm": "anisotropic_diffusion",
                                  "setting": f"kappa {kappa}, {iterations} it, g{conduction}",
-                                 "kappa": kappa, "iterations": iterations, "conduction": conduction,
-                                 **score_image(result, image, slice_data)})
-    per_slice = pd.DataFrame(rows)
-    return summarise(per_slice, ["method", "setting", "kernel", "kappa", "iterations", "conduction"],
-                     METRIC_COLUMNS)
-
-
-def pick_best_smoothing(table: pd.DataFrame, method: str) -> pd.Series:
-    """Highest mean CNR among one method's settings that keep enough edge strength."""
-    rows = table[table["method"] == method]
-    acceptable = rows[rows[f"edge_ratio_{config.SELECTION_STATISTIC}"] >= config.MIN_EDGE_STRENGTH_RATIO]
-    if acceptable.empty:
-        print(f"    WARNING: no {method} setting keeps {config.MIN_EDGE_STRENGTH_RATIO:.0%} edge strength")
-        acceptable = rows
-    return best_row(acceptable)
-
-
-# =============================================================================
-# 3. Homomorphic filter
-# =============================================================================
-def compare_homomorphic(train_slices: list[dict], denoised: list[np.ndarray]) -> pd.DataFrame:
-    """Run every homomorphic setting on the denoised training slices.
-
-    gamma_low = gamma_high = 1 makes H = 1 everywhere (the filter does nothing); that
-    row is kept once as the "no filter" reference. The winner is the best REAL filter
-    by CNR. The edge ratio is not used here: the output is re-stretched to 0-255,
-    which changes every gradient's size, so the ratio mixes sharpness with scaling.
-    """
-    settings = [(1.0, 1.0, None)]  # the do-nothing reference
+                                 "kappa": kappa, "iterations": iterations, "conduction": conduction})
+    for kernel in config.MEDIAN_KERNEL_CANDIDATES:
+        settings.append({"algorithm": "median", "setting": f"kernel {kernel}x{kernel}", "kernel": kernel})
+    for cutoff in config.GAUSSIAN_LOWPASS_CUTOFF_CANDIDATES:
+        settings.append({"algorithm": "gaussian_lowpass", "setting": f"D0 {cutoff}", "cutoff_d0": cutoff})
     for gamma_low in config.HOMOMORPHIC_GAMMA_LOW_CANDIDATES:
         for gamma_high in config.HOMOMORPHIC_GAMMA_HIGH_CANDIDATES:
-            if gamma_low == gamma_high == 1.0:
-                continue
             for cutoff in config.HOMOMORPHIC_CUTOFF_D0_CANDIDATES:
-                settings.append((gamma_low, gamma_high, cutoff))
+                settings.append({"algorithm": "homomorphic", "setting": f"gL {gamma_low}, gH {gamma_high}, D0 {cutoff}",
+                                 "gamma_low": gamma_low, "gamma_high": gamma_high, "cutoff_d0": cutoff})
+    return settings
 
+
+def run_with_setting(image: np.ndarray, setting: dict) -> np.ndarray:
+    """Run one algorithm with explicit parameters (the tuning candidates, not config.py)."""
+    algorithm = setting["algorithm"]
+    if algorithm == "histogram_equalisation":
+        return enh.histogram_equalisation(image)
+    if algorithm == "clahe":
+        return enh.clahe_enhancement(image, setting["clip_limit"], (setting["tiles"], setting["tiles"]))
+    if algorithm == "anisotropic_diffusion":
+        return enh.anisotropic_diffusion_perona_malik(image, setting["iterations"], setting["kappa"],
+                                                      config.ANISO_GAMMA, setting["conduction"])
+    if algorithm == "median":
+        return enh.median_filter(image, setting["kernel"])
+    if algorithm == "gaussian_lowpass":
+        return enh.gaussian_lowpass_filter(image, setting["cutoff_d0"])
+    if algorithm == "homomorphic":
+        return enh.homomorphic_filter(image, setting["gamma_low"], setting["gamma_high"],
+                                      setting["cutoff_d0"], config.HOMOMORPHIC_SHARPNESS_C)
+    raise ValueError(algorithm)
+
+
+def score_all_settings_on_one_slice(slice_data: dict) -> list[dict]:
+    """Run every candidate setting on one training slice and score it (one worker's job)."""
     rows = []
-    for slice_data, image in zip(train_slices, denoised):
-        for gamma_low, gamma_high, cutoff in settings:
-            result = enh.homomorphic_filter(image, gamma_low, gamma_high, cutoff or 30, config.HOMOMORPHIC_SHARPNESS_C)
-            label = "no filter (gL = gH = 1)" if cutoff is None else f"gL {gamma_low}, gH {gamma_high}, D0 {cutoff}"
-            rows.append({"setting": label, "gamma_low": gamma_low, "gamma_high": gamma_high,
-                         "cutoff_d0": cutoff, **score_image(result, image, slice_data)})
-    per_slice = pd.DataFrame(rows)
-    return summarise(per_slice, ["setting", "gamma_low", "gamma_high", "cutoff_d0"], METRIC_COLUMNS)
+    for setting in candidate_settings():
+        output = run_with_setting(slice_data["normalised"], setting)
+        rows.append({**setting, "case_id": slice_data["case_id"], "slice_index": slice_data["slice_index"],
+                     **score_image(output, slice_data)})
+    return rows
+
+
+def tune_on_training(train_slices: list[dict]) -> pd.DataFrame:
+    """Score every candidate setting on every training slice; one summary row per setting.
+
+    The slices are independent, so they are processed in parallel (one slice per CPU
+    core) - the diffusion sweep alone would otherwise take about 9 minutes.
+    """
+    with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
+        rows_per_slice = list(pool.map(score_all_settings_on_one_slice, train_slices))
+    per_slice = pd.DataFrame([row for rows in rows_per_slice for row in rows])
+    parameter_columns = ["algorithm", "setting", "clip_limit", "tiles", "kappa", "iterations", "conduction",
+                         "kernel", "cutoff_d0", "gamma_low", "gamma_high"]
+    return summarise(per_slice, parameter_columns, METRIC_COLUMNS)
+
+
+def pick_best_setting(tuning_table: pd.DataFrame, algorithm: str) -> pd.Series:
+    """The training winner for one algorithm (see config: MIN_EDGE_STRENGTH_RATIO, SELECTION_STATISTIC).
+
+    Smoothing filters: the highest CNR among settings that keep enough kidney edge
+    strength. CLAHE and homomorphic: the highest CNR.
+    """
+    rows = tuning_table[tuning_table["algorithm"] == algorithm]
+    if algorithm in SMOOTHING_ALGORITHMS:
+        acceptable = rows[rows[f"edge_ratio_{config.SELECTION_STATISTIC}"] >= config.MIN_EDGE_STRENGTH_RATIO]
+        if acceptable.empty:
+            print(f"    WARNING: no {algorithm} setting keeps {config.MIN_EDGE_STRENGTH_RATIO:.0%} edge strength")
+        else:
+            rows = acceptable
+    return rows.loc[rows[f"cnr_{config.SELECTION_STATISTIC}"].idxmax()]
+
+
+def report_choice(name: str, chosen_on_training: tuple, value_in_config: tuple) -> None:
+    """Print the training winner next to what config.py holds, flagging any mismatch."""
+    chosen_on_training = tuple(float(v) for v in chosen_on_training)
+    value_in_config = tuple(float(v) for v in value_in_config)
+    status = "OK" if chosen_on_training == value_in_config else "<-- UPDATE config.py"
+    print(f"    {name:34s} training winner: {str(chosen_on_training):20s} config.py: {str(value_in_config):20s} {status}")
+
+
+def report_all_choices(winners: dict) -> None:
+    """Compare every training winner with config.py."""
+    clahe, diffusion, median = winners["clahe"], winners["anisotropic_diffusion"], winners["median"]
+    lowpass, homomorphic = winners["gaussian_lowpass"], winners["homomorphic"]
+    report_choice("CLAHE (clip, tiles)", (clahe["clip_limit"], clahe["tiles"]),
+                  (config.CLAHE_CLIP_LIMIT, config.CLAHE_TILE_GRID[0]))
+    report_choice("diffusion (kappa, iterations, g)",
+                  (diffusion["kappa"], diffusion["iterations"], diffusion["conduction"]),
+                  (config.ANISO_KAPPA, config.ANISO_ITERATIONS, config.ANISO_CONDUCTION))
+    report_choice("median (kernel)", (median["kernel"],), (config.MEDIAN_KERNEL_SIZE,))
+    report_choice("Gaussian low-pass (D0)", (lowpass["cutoff_d0"],), (config.GAUSSIAN_LOWPASS_CUTOFF_D0,))
+    report_choice("homomorphic (gL, gH, D0)",
+                  (homomorphic["gamma_low"], homomorphic["gamma_high"], homomorphic["cutoff_d0"]),
+                  (config.HOMOMORPHIC_GAMMA_LOW, config.HOMOMORPHIC_GAMMA_HIGH, config.HOMOMORPHIC_CUTOFF_D0))
 
 
 # =============================================================================
-# 4. Contrast: HE vs CLAHE
+# 2. Comparison of the six (config.py settings) on train and test
 # =============================================================================
-def compare_contrast(train_slices: list[dict], inputs: list[np.ndarray]) -> pd.DataFrame:
-    """Global histogram equalisation vs every CLAHE setting, plus the unchanged input."""
-    rows = []
-    for slice_data, image in zip(train_slices, inputs):
-        rows.append({"method": "none (input)", "setting": "-", **score_image(image, image, slice_data)})
-        rows.append({"method": "histogram equalisation", "setting": "global",
-                     **score_image(enh.histogram_equalisation(image), image, slice_data)})
-        for clip_limit in config.CLAHE_CLIP_CANDIDATES:
-            for tiles in config.CLAHE_TILE_CANDIDATES:
-                result = enh.clahe_enhancement(image, clip_limit, tiles)
-                rows.append({"method": "CLAHE", "setting": f"clip {clip_limit}, tiles {tiles[0]}x{tiles[1]}",
-                             "clip_limit": clip_limit, "tiles": tiles[0],
-                             **score_image(result, image, slice_data)})
-    per_slice = pd.DataFrame(rows)
-    return summarise(per_slice, ["method", "setting", "clip_limit", "tiles"], METRIC_COLUMNS)
+def score_six_algorithms_on_one_slice(slice_data: dict) -> list[dict]:
+    """Run the six algorithms (config.py settings) on one slice, plus the unprocessed reference."""
+    identity = {"split": slice_data["split"], "case_id": slice_data["case_id"],
+                "slice_index": slice_data["slice_index"]}
+    # Reference row: the normalised slice itself. PSNR against itself is infinite, so it is left empty.
+    reference_scores = score_image(slice_data["normalised"], slice_data)
+    rows = [{**identity, "algorithm": "normalised_input", **reference_scores, "psnr": np.nan}]
+    for algorithm in config.PHASE1_ALGORITHMS:
+        output = enh.apply_phase1_algorithm(slice_data["normalised"], algorithm)
+        rows.append({**identity, "algorithm": algorithm, **score_image(output, slice_data)})
+    return rows
 
 
-# =============================================================================
-# 5. Final chain (uses config.py values) on train and test
-# =============================================================================
-def run_chain_stages(hu_slice: np.ndarray) -> dict:
-    """Every intermediate image of the final chain, using the settings in config.py."""
-    windowed = enh.apply_hu_window(hu_slice)
-    denoised = enh.anisotropic_diffusion_perona_malik(windowed)
-    homomorphic = enh.homomorphic_filter(denoised)
-    final = enh.clahe_enhancement(homomorphic)
-    return {"1 window": windowed, "2 + diffusion": denoised, "3 + homomorphic": homomorphic, "4 + CLAHE (final)": final}
+def compare_six_algorithms(all_slices: list[dict]) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Per-slice scores of the six algorithms, and their summary for train, test and all images."""
+    with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
+        rows_per_slice = list(pool.map(score_six_algorithms_on_one_slice, all_slices))
+    per_slice = pd.DataFrame([row for rows in rows_per_slice for row in rows])
+
+    by_split = summarise(per_slice, ["split", "algorithm"], METRIC_COLUMNS)
+    all_images = summarise(per_slice, ["algorithm"], METRIC_COLUMNS)
+    all_images.insert(0, "split", "all")
+    comparison = pd.concat([by_split, all_images], ignore_index=True)
+    return per_slice, comparison
 
 
-def evaluate_final_chain(slices_by_split: dict) -> pd.DataFrame:
-    """CNR / PSNR / edge ratio after each stage, against the windowed slice, per split and per patient."""
-    rows = []
-    for split, slices in slices_by_split.items():
-        for slice_data in slices:
-            stages = run_chain_stages(slice_data["hu"])
-            windowed = stages["1 window"]
-            # Raw HU CNR: the starting point before any processing.
-            rows.append({"split": split, "case_id": slice_data["case_id"], "stage": "0 raw HU",
-                         "cnr": metrics.cnr(slice_data["hu"], slice_data["ground_truth"], slice_data["ring"]),
-                         "psnr": np.nan, "edge_ratio": np.nan})
-            for stage_name, image in stages.items():
-                rows.append({"split": split, "case_id": slice_data["case_id"], "stage": stage_name,
-                             **score_image(image, windowed, slice_data)})
-    per_slice = pd.DataFrame(rows)
-
-    overall = summarise(per_slice, ["split", "stage"], METRIC_COLUMNS)
-    overall.insert(1, "case_id", "all")
-    per_patient = summarise(per_slice[per_slice["split"] == "test"], ["split", "case_id", "stage"], METRIC_COLUMNS)
-    return pd.concat([overall, per_patient], ignore_index=True)
+def print_comparison(comparison: pd.DataFrame) -> None:
+    """Print mean PSNR and CNR (and the medians) of the six algorithms per split."""
+    for split in ["train", "test", "all"]:
+        rows = comparison[comparison["split"] == split].copy()
+        rows["algorithm"] = rows["algorithm"].map(DISPLAY_NAMES)
+        print(f"    {split.upper()} ({int(rows['n_slices'].iloc[0])} images)")
+        print(rows[["algorithm", "psnr_mean", "cnr_mean", "psnr_median", "cnr_median", "edge_ratio_median"]]
+              .round(2).to_string(index=False))
 
 
 # =============================================================================
 # Figures
 # =============================================================================
-def figure_windows(slice_data: dict) -> None:
-    """The three candidate windows side by side on one training slice."""
-    figure, axes = plt.subplots(1, len(config.HU_WINDOW_CANDIDATES), figsize=(4 * len(config.HU_WINDOW_CANDIDATES), 4.3))
-    for axis, (lowest_hu, highest_hu) in zip(axes, config.HU_WINDOW_CANDIDATES):
-        windowed = enh.apply_hu_window(slice_data["hu"], *window_bounds_to_level_width(lowest_hu, highest_hu))
-        value = metrics.cnr(windowed, slice_data["ground_truth"], slice_data["ring"])
-        show(axis, windowed, f"window [{lowest_hu}, {highest_hu}] HU\nCNR {value:.2f}")
-    figure.suptitle(f"HU windows - case {slice_data['case_id']} slice {slice_data['slice_index']} (training)")
-    save_figure(figure, "step2_window_comparison.png")
+def figure_normalisation(slice_data: dict) -> None:
+    """Full-range stretching vs percentile limits: image, kidney zoom and histogram for each."""
+    raw, kidney = slice_data["hu"], slice_data["ground_truth"]
+    options = {"full range (min-max) - used": (None, None)}
+    for low_percent, high_percent in config.NORMALISATION_PERCENTILE_CANDIDATES:
+        low, high = np.percentile(raw, (low_percent, high_percent))
+        options[f"percentiles {low_percent}-{high_percent}"] = (low, high)
+
+    box = kidney_zoom_box(kidney)
+    figure, axes = plt.subplots(len(options), 3, figsize=(12, 3.6 * len(options)))
+    for row, (name, (low, high)) in enumerate(options.items()):
+        normalised = enh.normalise_by_contrast_stretching(raw, low, high)
+        kidney_levels = normalised[kidney]
+        cnr_value = metrics.cnr(normalised, kidney, slice_data["ring"])
+        show(axes[row, 0], normalised, f"{name}\nCNR {cnr_value:.2f}")
+        show(axes[row, 1], normalised, f"kidney zoom: {len(np.unique(kidney_levels))} distinct grey levels, "
+                                       f"{100 * np.mean(kidney_levels == 255):.1f}% clipped white", box)
+        outline_kidney(axes[row, 1], kidney, box)
+        axes[row, 2].hist(normalised.ravel(), bins=256, range=(0, 256), color="0.6", label="whole slice")
+        axes[row, 2].hist(kidney_levels, bins=256, range=(0, 256), color="tab:green", label="kidney")
+        axes[row, 2].set_yscale("log")  # the air peak would otherwise hide everything else
+        axes[row, 2].set_xlabel("grey level")
+        axes[row, 2].set_ylabel("pixels (log scale)")
+        axes[row, 2].legend(fontsize=7, frameon=False)
+    figure.suptitle(f"Normalisation by contrast stretching - case {slice_data['case_id']} "
+                    f"slice {slice_data['slice_index']} (training). Green = ground-truth kidney.")
+    save_figure(figure, "step2_normalisation.png")
 
 
-def figure_denoising(slice_data: dict) -> None:
-    """Median 3/5/7 vs the chosen diffusion: full slice, kidney-edge zoom, and what each filter removed."""
-    windowed = enh.apply_hu_window(slice_data["hu"])
-    results = {"windowed input": windowed}
-    for kernel in config.MEDIAN_KERNEL_CANDIDATES:
-        results[f"median {kernel}x{kernel}"] = enh.median_filter(windowed, kernel)
-    results[f"anisotropic diffusion\nkappa {config.ANISO_KAPPA}, {config.ANISO_ITERATIONS} it, g{config.ANISO_CONDUCTION}"] = \
-        enh.anisotropic_diffusion_perona_malik(windowed)
+def figure_six_algorithms(slice_data: dict, file_name: str, split_label: str) -> None:
+    """The normalised slice and the six outputs: full slice and kidney zoom, with CNR and PSNR."""
+    images = {"normalised_input": slice_data["normalised"]}
+    for algorithm in config.PHASE1_ALGORITHMS:
+        images[algorithm] = enh.apply_phase1_algorithm(slice_data["normalised"], algorithm)
 
     box = kidney_zoom_box(slice_data["ground_truth"])
-    figure, axes = plt.subplots(3, len(results), figsize=(3.2 * len(results), 10))
+    figure, axes = plt.subplots(2, len(images), figsize=(3.1 * len(images), 7.8))
+    for column, (algorithm, image) in enumerate(images.items()):
+        scores = score_image(image, slice_data)
+        show(axes[0, column], image, f"{DISPLAY_NAMES[algorithm]}\nCNR {scores['cnr']:.2f} | "
+                                     f"PSNR {psnr_text(scores['psnr'])}")
+        show(axes[1, column], image, "zoom on kidney", box)
+        outline_kidney(axes[1, column], slice_data["ground_truth"], box)
+    figure.suptitle(f"Six Phase 1 algorithms, each applied to the normalised slice - case {slice_data['case_id']} "
+                    f"slice {slice_data['slice_index']} ({split_label}). Green = ground-truth kidney.")
+    save_figure(figure, file_name)
+
+
+def figure_smoothing(slice_data: dict) -> None:
+    """The three smoothing filters: full slice, kidney-edge zoom, and what each one removed."""
+    normalised = slice_data["normalised"]
+    results = {
+        "normalised input": normalised,
+        f"median {config.MEDIAN_KERNEL_SIZE}x{config.MEDIAN_KERNEL_SIZE}": enh.median_filter(normalised),
+        f"anisotropic diffusion\nkappa {config.ANISO_KAPPA}, {config.ANISO_ITERATIONS} it, g{config.ANISO_CONDUCTION}":
+            enh.anisotropic_diffusion_perona_malik(normalised),
+        f"Gaussian low-pass D0 {config.GAUSSIAN_LOWPASS_CUTOFF_D0}": enh.gaussian_lowpass_filter(normalised),
+    }
+    box = kidney_zoom_box(slice_data["ground_truth"])
+    figure, axes = plt.subplots(3, len(results), figsize=(3.4 * len(results), 10.5))
     for column, (name, image) in enumerate(results.items()):
-        scores = score_image(image, windowed, slice_data)
-        psnr_text = "inf" if np.isinf(scores["psnr"]) else f"{scores['psnr']:.1f} dB"
-        show(axes[0, column], image, f"{name}\nCNR {scores['cnr']:.2f} | PSNR {psnr_text} | edge {scores['edge_ratio']:.2f}")
+        scores = score_image(image, slice_data)
+        show(axes[0, column], image, f"{name}\nCNR {scores['cnr']:.2f} | PSNR {psnr_text(scores['psnr'])} | "
+                                     f"edge {scores['edge_ratio']:.2f}")
         axes[0, column].add_patch(Rectangle((box[2], box[0]), box[3] - box[2], box[1] - box[0],
                                             fill=False, edgecolor="yellow", linewidth=0.8))
         show(axes[1, column], image, "zoom on kidney edge", box)
         # What the filter took away: ideally only grainy noise, no kidney outline.
-        removed = windowed.astype(float) - image.astype(float)
-        show(axes[2, column], removed, "removed (input - output)", box, cmap="seismic", vmin=-40, vmax=40)
-    figure.suptitle(f"Noise removal - case {slice_data['case_id']} slice {slice_data['slice_index']} (training). "
-                    "Bottom row: an outline of the kidney = the filter removed edge, not just noise.", fontsize=10)
-    save_figure(figure, "step2_denoising_comparison.png")
+        removed = normalised.astype(float) - image.astype(float)
+        show(axes[2, column], removed, "removed (input - output)", box, cmap="seismic", vmin=-8, vmax=8)
+    figure.suptitle(f"Smoothing filters - case {slice_data['case_id']} slice {slice_data['slice_index']} (training). "
+                    "Bottom row: a kidney outline = the filter removed edge, not just noise.", fontsize=10)
+    save_figure(figure, "step2_smoothing_comparison.png")
 
 
-def figure_diffusion_sweep(denoise_table: pd.DataFrame) -> None:
-    """Heatmaps of mean training CNR and edge ratio over kappa x iterations (chosen conduction)."""
-    rows = denoise_table[(denoise_table["method"] == "anisotropic diffusion")
-                         & (denoise_table["conduction"] == config.ANISO_CONDUCTION)]
+def figure_diffusion_sweep(tuning_table: pd.DataFrame) -> None:
+    """Heatmaps of median training CNR and edge ratio over kappa x iterations (chosen conduction)."""
+    rows = tuning_table[(tuning_table["algorithm"] == "anisotropic_diffusion")
+                        & (tuning_table["conduction"] == config.ANISO_CONDUCTION)]
     figure, axes = plt.subplots(1, 2, figsize=(11, 4.2))
     for axis, column, title in [(axes[0], "cnr_median", "median CNR (higher = better)"),
                                 (axes[1], "edge_ratio_median", "median edge-strength ratio (1 = edges kept)")]:
         grid = rows.pivot(index="kappa", columns="iterations", values=column)
-        image = axis.imshow(grid.values, cmap="viridis", aspect="auto")
+        image = axis.imshow(grid.values, cmap="Blues", aspect="auto")
         axis.set_xticks(range(len(grid.columns)), [int(v) for v in grid.columns])
-        axis.set_yticks(range(len(grid.index)), [int(v) for v in grid.index])
+        axis.set_yticks(range(len(grid.index)), [f"{v:g}" for v in grid.index])
         axis.set_xlabel("iterations")
-        axis.set_ylabel("kappa")
+        axis.set_ylabel("kappa (grey levels)")
         axis.set_title(title, fontsize=9)
+        midpoint = (np.nanmax(grid.values) + np.nanmin(grid.values)) / 2
         for r in range(grid.shape[0]):
             for c in range(grid.shape[1]):
-                axis.text(c, r, f"{grid.values[r, c]:.2f}", ha="center", va="center", color="white", fontsize=8)
+                value = grid.values[r, c]
+                axis.text(c, r, f"{value:.2f}", ha="center", va="center", fontsize=8,
+                          color="white" if value > midpoint else "black")
         figure.colorbar(image, ax=axis)
     figure.suptitle(f"Perona-Malik sweep on 48 training slices (conduction g{config.ANISO_CONDUCTION}, "
                     f"step {config.ANISO_GAMMA}). Chosen: kappa {config.ANISO_KAPPA}, {config.ANISO_ITERATIONS} iterations")
     save_figure(figure, "step2_diffusion_sweep.png")
 
 
-def figure_he_vs_clahe(slice_data: dict) -> None:
-    """Input vs global HE vs chosen CLAHE, with histograms of the pixels inside the body."""
-    stages = run_chain_stages(slice_data["hu"])
-    contrast_input = stages["3 + homomorphic"]
-    images = {"input (after diffusion + homomorphic)": contrast_input,
-              "global histogram equalisation": enh.histogram_equalisation(contrast_input),
-              f"CLAHE clip {config.CLAHE_CLIP_LIMIT}, tiles {config.CLAHE_TILE_GRID[0]}x{config.CLAHE_TILE_GRID[1]}":
-                  enh.clahe_enhancement(contrast_input)}
-    # Histogram of body pixels only: the black air outside the patient would dwarf everything else.
-    body = slice_data["hu"] > config.BODY_HU_THRESHOLD
+def figure_lowpass_and_median_sweep(tuning_table: pd.DataFrame) -> None:
+    """CNR and edge ratio (separate panels) against the Gaussian low-pass D0 and the median kernel."""
+    lowpass = tuning_table[tuning_table["algorithm"] == "gaussian_lowpass"].sort_values("cutoff_d0")
+    median = tuning_table[tuning_table["algorithm"] == "median"].sort_values("kernel")
+    figure, axes = plt.subplots(2, 2, figsize=(10, 7), sharex="col")
+    for column, (rows, x_column, x_label, chosen) in enumerate([
+            (lowpass, "cutoff_d0", "Gaussian low-pass cut-off D0 (frequency pixels)", config.GAUSSIAN_LOWPASS_CUTOFF_D0),
+            (median, "kernel", "median kernel size", config.MEDIAN_KERNEL_SIZE)]):
+        for row, (metric, y_label) in enumerate([("cnr_median", "median CNR"),
+                                                 ("edge_ratio_median", "median edge-strength ratio")]):
+            axis = axes[row, column]
+            axis.plot(rows[x_column], rows[metric], marker="o", markersize=5, linewidth=1.5, color="tab:blue")
+            axis.axvline(chosen, color="0.5", linestyle="--", linewidth=1, label="chosen")
+            if metric == "edge_ratio_median":
+                axis.axhline(config.MIN_EDGE_STRENGTH_RATIO, color="tab:red", linestyle=":", linewidth=1,
+                             label=f"minimum {config.MIN_EDGE_STRENGTH_RATIO}")
+            axis.set_ylabel(y_label)
+            axis.grid(alpha=0.3)
+            axis.legend(fontsize=7, frameon=False)
+        axes[1, column].set_xlabel(x_label)
+    figure.suptitle("Smoothing strength vs CNR and edge strength (48 training slices). "
+                    "Rule: highest CNR that keeps the edge ratio above the red line.", fontsize=10)
+    save_figure(figure, "step2_lowpass_and_median_sweep.png")
 
+
+def figure_he_vs_clahe(slice_data: dict) -> None:
+    """Normalised input vs global HE vs chosen CLAHE, with their histograms."""
+    normalised = slice_data["normalised"]
+    images = {"normalised input": normalised,
+              "global histogram equalisation": enh.histogram_equalisation(normalised),
+              f"CLAHE clip {config.CLAHE_CLIP_LIMIT}, tiles {config.CLAHE_TILE_GRID[0]}x{config.CLAHE_TILE_GRID[1]}":
+                  enh.clahe_enhancement(normalised)}
     figure, axes = plt.subplots(2, 3, figsize=(13, 8.5))
     for column, (name, image) in enumerate(images.items()):
-        value = metrics.cnr(image, slice_data["ground_truth"], slice_data["ring"])
-        show(axes[0, column], image, f"{name}\nCNR {value:.2f}")
-        axes[1, column].hist(image[body], bins=64, range=(0, 255), color="grey")
-        axes[1, column].hist(image[slice_data["ground_truth"]], bins=64, range=(0, 255), color="green", alpha=0.7)
-        axes[1, column].set_title("histogram inside the body (green = kidney)", fontsize=8)
+        scores = score_image(image, slice_data)
+        show(axes[0, column], image, f"{name}\nCNR {scores['cnr']:.2f} | PSNR {psnr_text(scores['psnr'])}")
+        axes[1, column].hist(image.ravel(), bins=256, range=(0, 256), color="0.6", label="whole slice")
+        axes[1, column].hist(image[slice_data["ground_truth"]], bins=256, range=(0, 256), color="tab:green",
+                             label="kidney")
+        axes[1, column].set_yscale("log")  # the air peak would otherwise hide everything else
         axes[1, column].set_xlabel("grey level")
+        axes[1, column].set_ylabel("pixels (log scale)")
+        axes[1, column].legend(fontsize=7, frameon=False)
     figure.suptitle(f"Histogram equalisation vs CLAHE - case {slice_data['case_id']} slice {slice_data['slice_index']} (training)")
     save_figure(figure, "step2_he_vs_clahe.png")
 
 
-def figure_homomorphic(slice_data: dict) -> None:
-    """Log spectrum before/after the homomorphic filter, the filter H itself, and the images."""
-    stages = run_chain_stages(slice_data["hu"])
-    before, after = stages["2 + diffusion"], stages["3 + homomorphic"]
-    high_emphasis = enh.gaussian_high_emphasis_filter(before.shape)
+def figure_frequency_filters(slice_data: dict) -> None:
+    """For each frequency filter: spectrum before, filter H, H's profile, spectrum after, output image."""
+    normalised = slice_data["normalised"]
+    filters = [
+        ("Gaussian low-pass", f"D0 {config.GAUSSIAN_LOWPASS_CUTOFF_D0}",
+         enh.gaussian_lowpass_transfer_function(normalised.shape), enh.gaussian_lowpass_filter(normalised),
+         config.GAUSSIAN_LOWPASS_CUTOFF_D0),
+        ("homomorphic", f"gL {config.HOMOMORPHIC_GAMMA_LOW}, gH {config.HOMOMORPHIC_GAMMA_HIGH}, "
+                        f"D0 {config.HOMOMORPHIC_CUTOFF_D0}",
+         enh.gaussian_high_emphasis_filter(normalised.shape), enh.homomorphic_filter(normalised),
+         config.HOMOMORPHIC_CUTOFF_D0),
+    ]
+    spectrum_before = enh.dft_log_magnitude_spectrum(normalised)
+    figure, axes = plt.subplots(len(filters), 5, figsize=(19, 4.2 * len(filters)))
+    for row, (name, settings, transfer_function, output, cutoff) in enumerate(filters):
+        spectrum_after = enh.dft_log_magnitude_spectrum(output)
+        # Same colour scale before and after, so the removed / boosted frequencies show as a change.
+        colour_range = {"vmin": spectrum_before.min(), "vmax": spectrum_before.max()}
+        show(axes[row, 0], spectrum_before, "log-magnitude spectrum BEFORE\n(normalised slice)",
+             cmap="magma", **colour_range)
+        show(axes[row, 1], transfer_function, f"{name} filter H(u,v)\n{settings}", cmap="Blues")
+        profile = transfer_function[transfer_function.shape[0] // 2, transfer_function.shape[1] // 2:]
+        axes[row, 2].plot(profile, color="tab:blue", linewidth=1.5)
+        axes[row, 2].axvline(cutoff, linestyle="--", color="0.5", linewidth=1, label="D0")
+        axes[row, 2].set_xlabel("distance D from centre (frequency pixels)")
+        axes[row, 2].set_ylabel("gain H")
+        axes[row, 2].set_title(f"{name}: gain vs frequency", fontsize=8)
+        axes[row, 2].grid(alpha=0.3)
+        axes[row, 2].legend(fontsize=7, frameon=False)
+        show(axes[row, 3], spectrum_after, "log-magnitude spectrum AFTER", cmap="magma", **colour_range)
+        scores = score_image(output, slice_data)
+        show(axes[row, 4], output, f"{name} output\nCNR {scores['cnr']:.2f} | PSNR {psnr_text(scores['psnr'])}")
+    figure.suptitle(f"Frequency-domain filters (2D DFT) - case {slice_data['case_id']} "
+                    f"slice {slice_data['slice_index']} (training)")
+    save_figure(figure, "step2_frequency_filters.png")
 
-    figure, axes = plt.subplots(2, 3, figsize=(13, 8.5))
-    show(axes[0, 0], before, "input (after diffusion)")
-    show(axes[0, 1], enh.dft_log_magnitude_spectrum(before), "log-magnitude spectrum BEFORE", cmap="magma")
-    show(axes[0, 2], enh.dft_log_magnitude_spectrum(after), "log-magnitude spectrum AFTER", cmap="magma")
-    show(axes[1, 0], after, "output of homomorphic filter")
-    show(axes[1, 1], high_emphasis, f"filter H(u,v): gL {config.HOMOMORPHIC_GAMMA_LOW}, "
-                                    f"gH {config.HOMOMORPHIC_GAMMA_HIGH}, D0 {config.HOMOMORPHIC_CUTOFF_D0}", cmap="viridis")
-    centre_row = high_emphasis.shape[0] // 2
-    profile = high_emphasis[centre_row, high_emphasis.shape[1] // 2:]
-    axes[1, 2].plot(profile)
-    axes[1, 2].axvline(config.HOMOMORPHIC_CUTOFF_D0, linestyle="--", color="grey", label="D0")
-    axes[1, 2].set_xlabel("distance D from centre (frequency pixels)")
-    axes[1, 2].set_ylabel("gain H")
-    axes[1, 2].set_title("filter profile: low frequencies x gL, high x gH", fontsize=8)
-    axes[1, 2].legend()
-    figure.suptitle(f"Homomorphic filter - case {slice_data['case_id']} slice {slice_data['slice_index']} (training)")
-    save_figure(figure, "step2_homomorphic_spectrum.png")
 
-
-def figure_full_chain(slice_data: dict, file_name: str, split_label: str) -> None:
-    """Raw HU -> window -> diffusion -> homomorphic -> CLAHE, full slice and kidney zoom."""
-    stages = {"0 raw HU (full range)": slice_data["hu"], **run_chain_stages(slice_data["hu"])}
-    box = kidney_zoom_box(slice_data["ground_truth"])
-    figure, axes = plt.subplots(2, len(stages), figsize=(3.3 * len(stages), 7))
-    for column, (name, image) in enumerate(stages.items()):
-        value = metrics.cnr(image, slice_data["ground_truth"], slice_data["ring"])
-        show(axes[0, column], image, f"{name}\nCNR {value:.2f}")
-        show(axes[1, column], image, "zoom on kidney", box)
-        axes[1, column].contour(slice_data["ground_truth"][box[0]:box[1], box[2]:box[3]], levels=[0.5],
-                                colors=config.GROUND_TRUTH_CONTOUR_COLOUR, linewidths=0.6)
-    figure.suptitle(f"Full enhancement chain - case {slice_data['case_id']} slice {slice_data['slice_index']} "
-                    f"({split_label}). Green = ground-truth kidney.")
-    save_figure(figure, file_name)
+def figure_psnr_vs_cnr(comparison: pd.DataFrame) -> None:
+    """Training mean PSNR against mean CNR for the six algorithms (one point each, labelled)."""
+    rows = comparison[(comparison["split"] == "train") & (comparison["algorithm"] != "normalised_input")]
+    input_cnr = comparison[(comparison["split"] == "train")
+                           & (comparison["algorithm"] == "normalised_input")]["cnr_mean"].iloc[0]
+    figure, axis = plt.subplots(figsize=(7.5, 5))
+    axis.scatter(rows["psnr_mean"], rows["cnr_mean"], s=50, color="tab:blue", zorder=3)
+    for _, row in rows.iterrows():
+        axis.annotate(DISPLAY_NAMES[row["algorithm"]], (row["psnr_mean"], row["cnr_mean"]),
+                      textcoords="offset points", xytext=(6, 4), fontsize=8)
+    axis.axhline(input_cnr, color="0.5", linestyle="--", linewidth=1, label=f"normalised input CNR {input_cnr:.2f}")
+    axis.set_xlabel("mean PSNR vs normalised input (dB)  -> closer to the input")
+    axis.set_ylabel("mean CNR (kidney vs ring)  -> kidney stands out more")
+    axis.grid(alpha=0.3)
+    axis.legend(fontsize=8, frameon=False, loc="lower right")
+    figure.suptitle("Phase 1: PSNR vs CNR on the 48 training slices (means)")
+    save_figure(figure, "step2_psnr_vs_cnr.png")
 
 
 # =============================================================================
 # Main
 # =============================================================================
-def report_choice(name: str, chosen_on_training, value_in_config) -> None:
-    """Print the training winner next to what config.py holds, flagging any mismatch."""
-    def plain(value):  # np.float64(10.0) -> 10.0 so the printout is readable
-        return tuple(float(v) for v in value) if isinstance(value, tuple) else float(value)
-    chosen_on_training, value_in_config = plain(chosen_on_training), plain(value_in_config)
-    status = "OK" if chosen_on_training == value_in_config else "<-- UPDATE config.py"
-    print(f"    {name:32s} training winner: {str(chosen_on_training):18s} config.py: {str(value_in_config):18s} {status}")
-
-
 def main() -> None:
-    train_slices = load_slices_with_rings("train")
-    test_slices = load_slices_with_rings("test")
-    print(f"Training slices: {len(train_slices)}   Test slices: {len(test_slices)} (test used only at the end)\n")
+    train_slices = load_normalised_slices("train")
+    test_slices = load_normalised_slices("test")
+    print(f"Training slices: {len(train_slices)}   Test slices: {len(test_slices)} (test is only reported)\n")
 
-    # ---- 1. Window ----
-    print("1) HU window")
-    window_table, (best_level, best_width) = compare_windows(train_slices)
-    save_table(window_table, "step2_window_comparison.csv")
-    print(window_table[["window", "cnr_mean", "cnr_std", "cnr_median", "kidney_clipped_white_pct_mean",
-                        "ring_clipped_black_pct_mean"]]
+    # ---- 0. Normalisation ----
+    print("0) Normalisation check (training): full range vs percentile limits")
+    normalisation_table = check_normalisation(train_slices)
+    save_table(normalisation_table, "step2_normalisation_check.csv")
+    print(normalisation_table[["option", "raw_units_per_grey_level_median", "kidney_distinct_grey_levels_median",
+                               "kidney_distinct_grey_levels_min", "kidney_clipped_white_pct_max",
+                               "cnr_8bit_median", "cnr_change_pct_median", "cnr_change_pct_worst"]]
           .round(2).to_string(index=False))
-    windowed = [enh.apply_hu_window(s["hu"], best_level, best_width) for s in train_slices]
 
-    # ---- 2. Noise removal ----
-    print("\n2) Noise removal (this sweep takes a few minutes)")
-    denoise_table = compare_denoising(train_slices, windowed)
-    save_table(denoise_table, "step2_denoising_comparison.csv")
-    best_diffusion = pick_best_smoothing(denoise_table, "anisotropic diffusion")
-    best_median = pick_best_smoothing(denoise_table, "median")
-    for label, row in [("best diffusion", best_diffusion), ("best median", best_median)]:
-        print(f"    {label:15s} {row['setting']:26s} CNR {row['cnr_mean']:.2f} +/- {row['cnr_std']:.2f} (median {row['cnr_median']:.2f}) | "
-              f"PSNR {row['psnr_median']:.1f} dB | edge ratio {row['edge_ratio_median']:.3f}")
-    denoised = [enh.anisotropic_diffusion_perona_malik(image, int(best_diffusion["iterations"]),
-                                                       best_diffusion["kappa"], config.ANISO_GAMMA,
-                                                       int(best_diffusion["conduction"])) for image in windowed]
-
-    # ---- 3. Homomorphic ----
-    print("\n3) Homomorphic filter")
-    frequency_table = compare_homomorphic(train_slices, denoised)
-    save_table(frequency_table, "step2_frequency_comparison.csv")
-    no_filter = frequency_table[frequency_table["cutoff_d0"].isna()].iloc[0]
-    real_filters = frequency_table[frequency_table["cutoff_d0"].notna()]
-    best_homomorphic = best_row(real_filters)
-    for label, row in [("no filter", no_filter), ("best filter", best_homomorphic)]:
-        print(f"    {label:12s} {row['setting']:28s} CNR {row['cnr_mean']:.2f} +/- {row['cnr_std']:.2f} (median {row['cnr_median']:.2f}) | "
-              f"PSNR {row['psnr_median']:.1f} dB | edge ratio {row['edge_ratio_median']:.3f}")
-    homomorphic_outputs = [enh.homomorphic_filter(image, best_homomorphic["gamma_low"], best_homomorphic["gamma_high"],
-                                                  best_homomorphic["cutoff_d0"], config.HOMOMORPHIC_SHARPNESS_C)
-                           for image in denoised]
-
-    # ---- 4. Contrast ----
-    print("\n4) Contrast: histogram equalisation vs CLAHE")
-    contrast_table = compare_contrast(train_slices, homomorphic_outputs)
-    save_table(contrast_table, "step2_contrast_comparison.csv")
-    clahe_rows = contrast_table[contrast_table["method"] == "CLAHE"]
-    best_clahe = best_row(clahe_rows)
-    for label, row in [("input", contrast_table.iloc[0]), ("global HE", contrast_table.iloc[1]), ("best CLAHE", best_clahe)]:
-        print(f"    {label:10s} {row['setting']:26s} CNR {row['cnr_mean']:.2f} +/- {row['cnr_std']:.2f} (median {row['cnr_median']:.2f}) | "
+    # ---- 1. Tuning ----
+    print(f"\n1) Tuning each algorithm on the training slices ({os.cpu_count()} slices at a time)")
+    tuning_table = tune_on_training(train_slices)
+    save_table(tuning_table, "step2_tuning.csv")
+    winners = {}
+    for algorithm in config.PHASE1_ALGORITHMS:
+        winners[algorithm] = pick_best_setting(tuning_table, algorithm)
+        row = winners[algorithm]
+        print(f"    {DISPLAY_NAMES[algorithm]:24s} {row['setting']:26s} CNR median {row['cnr_median']:.2f} "
+              f"(mean {row['cnr_mean']:.2f}) | PSNR median {row['psnr_median']:.1f} dB | "
               f"edge ratio {row['edge_ratio_median']:.3f}")
+    print("\n    Chosen on training vs config.py:")
+    report_all_choices(winners)
 
-    # ---- Training winners vs config.py ----
-    print("\nChosen on training vs config.py:")
-    report_choice("HU window (level, width)", (best_level, best_width),
-                  (float(config.HU_WINDOW_LEVEL), float(config.HU_WINDOW_WIDTH)))
-    report_choice("diffusion (kappa, iter, g)",
-                  (best_diffusion["kappa"], int(best_diffusion["iterations"]), int(best_diffusion["conduction"])),
-                  (config.ANISO_KAPPA, config.ANISO_ITERATIONS, config.ANISO_CONDUCTION))
-    report_choice("median kernel", int(best_median["kernel"]), config.MEDIAN_KERNEL_SIZE)
-    report_choice("homomorphic (gL, gH, D0)",
-                  (best_homomorphic["gamma_low"], best_homomorphic["gamma_high"], best_homomorphic["cutoff_d0"]),
-                  (config.HOMOMORPHIC_GAMMA_LOW, config.HOMOMORPHIC_GAMMA_HIGH, float(config.HOMOMORPHIC_CUTOFF_D0)))
-    report_choice("CLAHE (clip, tiles)", (best_clahe["clip_limit"], int(best_clahe["tiles"])),
-                  (config.CLAHE_CLIP_LIMIT, config.CLAHE_TILE_GRID[0]))
+    # ---- 2. Comparison of the six (config.py settings) ----
+    print("\n2) The six algorithms with the config.py settings")
+    per_slice, comparison = compare_six_algorithms(train_slices + test_slices)
+    save_table(per_slice, "step2_phase1_per_slice.csv")
+    save_table(comparison, "step2_phase1_comparison.csv")
+    print_comparison(comparison)
 
-    # ---- Final chain with config.py values: train, then test ----
-    print("\n5) Final chain (config.py settings)")
-    chain_table = evaluate_final_chain({"train": train_slices, "test": test_slices})
-    save_table(chain_table, "step2_final_chain_test_results.csv")
-    for split in ["train", "test"]:
-        print(f"    {split.upper()} (all patients):")
-        rows = chain_table[(chain_table["split"] == split) & (chain_table["case_id"] == "all")]
-        print(rows[["stage", "cnr_mean", "cnr_std", "cnr_median", "psnr_median", "edge_ratio_median"]]
-              .round(2).to_string(index=False))
-    print("    TEST per patient (final stage only):")
-    final_rows = chain_table[(chain_table["case_id"] != "all") & (chain_table["stage"] == "4 + CLAHE (final)")]
-    print(final_rows[["case_id", "cnr_mean", "cnr_std", "cnr_median", "edge_ratio_median"]].round(2).to_string(index=False))
-
-    # ---- Figures ----
-    print("\n6) Figures")
+    # ---- 3. Figures ----
+    print("\n3) Figures")
     example = find_slice(train_slices, *config.EXAMPLE_TRAIN_SLICE)
     hard_test = find_slice(test_slices, *config.EXAMPLE_HARD_TEST_SLICE)
-    figure_windows(example)
-    figure_denoising(example)
-    figure_diffusion_sweep(denoise_table)
+    figure_normalisation(example)
+    figure_six_algorithms(example, "step2_six_algorithms_train_example.png", "training")
+    figure_six_algorithms(hard_test, "step2_six_algorithms_hard_test_example.png", "TEST - reported only")
+    figure_smoothing(example)
+    figure_diffusion_sweep(tuning_table)
+    figure_lowpass_and_median_sweep(tuning_table)
     figure_he_vs_clahe(example)
-    figure_homomorphic(example)
-    figure_full_chain(example, "step2_full_chain_train_example.png", "training")
-    figure_full_chain(hard_test, "step2_full_chain_case22_test.png", "TEST - hardest patient, 0.5 mm slices")
+    figure_frequency_filters(example)
+    figure_psnr_vs_cnr(comparison)
 
 
 if __name__ == "__main__":

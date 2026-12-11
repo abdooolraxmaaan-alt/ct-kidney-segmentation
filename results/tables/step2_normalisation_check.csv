@@ -1,0 +1,5 @@
+option,raw_units_per_grey_level_median,kidney_distinct_grey_levels_median,kidney_grey_level_spread_p5_p95_median,kidney_mean_grey_level_median,kidney_clipped_white_pct_median,cnr_raw_median,cnr_8bit_median,cnr_change_pct_median,kidney_distinct_grey_levels_min,kidney_clipped_white_pct_max,cnr_change_pct_worst
+full range (min-max),8.894,37.5,21.0,132.31,0.0,2.976,2.975,-0.094,26,0.0,-0.916
+percentiles 0.5-99.5,5.551,58.0,33.0,214.733,0.0,2.976,2.975,-0.056,35,0.308,-0.641
+percentiles 1-99,5.102,61.0,36.0,231.282,0.035,2.976,2.976,-0.021,31,22.374,-1.849
+percentiles 2-98,4.796,56.0,37.0,240.99,17.247,2.976,2.992,-0.592,22,67.709,-23.095

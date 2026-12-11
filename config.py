@@ -75,71 +75,82 @@ RANDOM_SEED = 42                                # fixed so the split, CV folds a
 # =============================================================================
 # 3. PHASE 1 - ENHANCEMENT
 # =============================================================================
-# Every "chosen" value below was picked by scripts/step2_compare_enhancement.py on
-# the 8 TRAINING patients. The *_CANDIDATES lists are what that script tries.
+# The slice is first normalised to 0-255 by contrast stretching. Then SIX algorithms
+# are each applied SEPARATELY to that normalised slice (never one after another), and
+# each is judged by PSNR and CNR. Only one of the six outputs is passed to Phase 2.
+# Every "CHOSEN" value below was picked by scripts/step2_compare_enhancement.py on
+# the 8 TRAINING patients (48 slices). The *_CANDIDATES lists are what it tries.
 
-# --- HU window -> 0..255 ---
-# Everything below LEVEL - WIDTH/2 becomes black, everything above LEVEL + WIDTH/2 white.
-# Narrower WIDTH = more contrast between soft tissues but more clipping.
-# Higher LEVEL = shifts the window towards brighter (denser) tissue.
-# CHOSEN: [-50, 250] HU - highest CNR on 47 of 48 training slices (median 3.34 vs 2.90
-# for the standard [-160, 240]). It wins because fat (about -100 HU) is clipped to pure
-# black, so the kidney stands out from a flat background. Cost: about 7.5% of kidney
-# pixels (brightest enhancing cortex, > 250 HU) are clipped to white.
-HU_WINDOW_LEVEL = 100                           # centre of the window in HU
-HU_WINDOW_WIDTH = 300                           # -> window = [-50, 250] HU
-# Windows compared on training CNR, as (lowest HU, highest HU).
-HU_WINDOW_CANDIDATES = [(-160, 240), (-100, 300), (-50, 250)]
+# --- Normalisation: contrast stretching to 0..255 ---
+# Each slice is stretched linearly from its OWN lowest value (-> 0) to its OWN highest
+# value (-> 255). No fixed numbers: the limits come from the slice itself, so the same
+# step works on a raw CT slice and on a greyscale PNG.
+# The step 2 check also tries limits taken from the slice's own histogram (these
+# percentile pairs, in percent) to see whether the full range squeezes the kidney into
+# too few grey levels:
+NORMALISATION_PERCENTILE_CANDIDATES = [(0.5, 99.5), (1, 99), (2, 98)]
+# CHECKED on training: the full range keeps the kidney in a median of 37.5 grey levels
+# (at least 26) and rounding to 8 bits changes CNR by -0.1% (median; worst -0.9%).
+# Percentile limits give the kidney more grey levels but the same CNR (a linear stretch
+# cannot change CNR), and 1-99 / 2-98 clip up to 22% / 68% of a kidney to white.
+# -> The full range is used.
 
-# --- Perona-Malik anisotropic diffusion (edge-preserving smoothing) ---
+# --- Algorithm 1: global histogram equalisation --- (no settings)
+
+# --- Algorithm 2: CLAHE ---
+# Clip limit: how much each tile's histogram may peak before clipping.
+# Higher = stronger local contrast but more noise amplification; 1.0 = gentlest.
+CLAHE_CLIP_LIMIT = 1.0
+# Number of tiles (rows, cols). More tiles = more local adaptation but a patchier look.
+# CHOSEN: clip 1.0, 8x8 tiles - highest median CNR (3.04; normalised input 2.97).
+# Every stronger clip limit lowers both CNR and PSNR.
+CLAHE_TILE_GRID = (8, 8)
+CLAHE_CLIP_CANDIDATES = [1.0, 2.0, 3.0, 4.0]
+CLAHE_TILE_CANDIDATES = [(4, 4), (8, 8), (16, 16)]
+
+# --- Algorithm 3: Perona-Malik anisotropic diffusion (edge-preserving smoothing) ---
 # More iterations = smoother image, but edges slowly start to wash out too.
-# CHOSEN: 80. With kappa 30 the edge ratio stays about 0.96 from 20 to 80 iterations
-# while CNR keeps creeping up (+0.07 per doubling). Not pushed further: the gain is
-# tiny and more diffusion flattens the kidney texture that Phase 3's GLCM measures.
 ANISO_ITERATIONS = 80
-# Kappa = edge threshold (in grey levels). Differences well above kappa are treated
-# as edges and preserved; below it they are smoothed. Raise it = more smoothing
-# (weak edges lost); lower it = less smoothing (noise kept).
-# CHOSEN: 30 - best median CNR (3.67) that keeps >= 90% edge strength; kappa 50
-# blurred edges below 0.9, kappa 10-20 barely smoothed.
-ANISO_KAPPA = 30
+# Kappa = edge threshold in grey levels. Differences well above kappa are treated as
+# edges and preserved; below it they are smoothed. Raise it = more smoothing (weak
+# edges lost); lower it = less smoothing (noise kept). After a full-range stretch one
+# grey level is about 9 raw units, so useful kappas are small.
+ANISO_KAPPA = 2
 # Step size per iteration. Must be <= 0.25 for the 4-neighbour scheme to be
 # numerically stable. Larger = faster smoothing per iteration. Kept fixed: the
 # amount of smoothing is controlled through ITERATIONS instead.
 ANISO_GAMMA = 0.15
 # Conduction function: 1 = exp(-(d/k)^2) (favours high-contrast edges),
 # 2 = 1/(1+(d/k)^2) (favours wide regions over small ones). Both from Perona & Malik (1990).
-# CHOSEN: 1. Function 2 lets more flow cross edges: its best CNR settings blurred edges to 0.7.
-ANISO_CONDUCTION = 1
-ANISO_KAPPA_CANDIDATES = [10, 20, 30, 50]
+# CHOSEN: kappa 2, 80 iterations, conduction 2 - highest median CNR (3.21) that keeps
+# >= 90% of the kidney edge strength (0.905). Kappa 3+ (g2) or kappa 8 (g1) raise CNR
+# slightly more but blur the kidney edge below 0.9.
+ANISO_CONDUCTION = 2
+ANISO_KAPPA_CANDIDATES = [1, 2, 3, 5, 8]
 ANISO_ITERATION_CANDIDATES = [5, 10, 20, 40, 80]
 ANISO_CONDUCTION_CANDIDATES = [1, 2]
 
-# --- Median filter (the "standard" smoothing compared against) ---
+# --- Algorithm 4: median filter ---
 # Odd kernel side length. Bigger = removes more noise but rounds off corners / thin structures.
-# Best median kernel = 5 (median CNR 3.52, edge ratio 0.93), still below diffusion (3.67, 0.96).
-# Kernel 7 blurs edges below 0.9. The median filter is only a comparison, not in the chain.
-MEDIAN_KERNEL_SIZE = 5
+# CHOSEN: 3x3 - the only kernel that keeps >= 90% edge strength (0.944; 5x5 0.876,
+# 7x7 0.828). Median CNR 3.09.
+MEDIAN_KERNEL_SIZE = 3
 MEDIAN_KERNEL_CANDIDATES = [3, 5, 7]
 
-# Selection rule for smoothing: the highest CNR among settings that keep at least
-# this fraction of the kidney's edge strength (metrics.edge_strength_on_boundary).
-# Without it, CNR alone would always pick the blurriest setting.
-# Raise it = only very gentle smoothing allowed; lower it = more blur tolerated.
-MIN_EDGE_STRENGTH_RATIO = 0.9
+# --- Algorithm 5: Gaussian low-pass filter (frequency domain) ---
+# H(u,v) = exp(-D^2 / (2 * D0^2)); D = distance from the centre of the spectrum.
+# D0 = cut-off (in frequency pixels): frequencies well below D0 pass, those well above
+# are removed. Smaller D0 = stronger blur (more noise AND more edge detail removed);
+# bigger D0 = gentler. On a 512 x 512 slice, D0 = 50 is about the same blur as a
+# spatial Gaussian of sigma 512 / (2 * pi * 50) = 1.6 pixels.
+# CHOSEN: D0 160 - the strongest smoothing that keeps >= 90% edge strength (0.923;
+# D0 120 gives 0.875). Median CNR 3.05. Being linear, it softens the kidney border
+# much more than the median or diffusion for the same CNR gain.
+GAUSSIAN_LOWPASS_CUTOFF_D0 = 160
+GAUSSIAN_LOWPASS_CUTOFF_CANDIDATES = [20, 40, 60, 80, 120, 160, 200, 250]
 
-# Which statistic over the 48 training slices decides every winner: "median" or "mean".
-# Median, because a few slices whose background ring is almost all fat (clipped to
-# black by a narrow window) get CNRs of 15-30 that would dominate a mean.
-SELECTION_STATISTIC = "median"
-
-# --- Homomorphic filter (frequency domain) ---
+# --- Algorithm 6: homomorphic filter (frequency domain, high-frequency emphasis) ---
 # H(u,v) = (gH - gL) * (1 - exp(-c * D^2 / D0^2)) + gL
-# CHOSEN: gL 1.0, gH 1.25, D0 10 - the only mild setting family that raised CNR
-# (median 3.94 vs 3.67 with no filter). Classic "illumination correction" (gL < 1)
-# lowered CNR in 35 of 36 settings: CT values are calibrated HU, so there is no real
-# illumination gradient to remove, and damping low frequencies shrinks the broad
-# kidney-vs-fat contrast. Strong settings (gL 0.5, gH 2) cut CNR by about half.
 # Gain for low frequencies (slow brightness changes). < 1 flattens gradients; 1 = untouched.
 HOMOMORPHIC_GAMMA_LOW = 1.0
 # Gain for high frequencies (detail/edges). > 1 sharpens; too high amplifies noise.
@@ -150,31 +161,45 @@ HOMOMORPHIC_CUTOFF_D0 = 10
 # Sharpness c of the transition. Note c and D0 do the same job: c * D^2 / D0^2 equals
 # D^2 / (D0 / sqrt(c))^2, so c only rescales D0. We keep c = 1 and tune D0.
 HOMOMORPHIC_SHARPNESS_C = 1.0
+# CHOSEN: gL 1.0, gH 1.25, D0 10 - the highest median CNR (2.93), and the mildest
+# setting tried. EVERY homomorphic setting lowered CNR below the normalised input (2.97):
+# CT has no uneven illumination to remove, and boosting high frequencies boosts the
+# noise as much as the edges. Stronger settings (gL 0.5 or gH 2) cut CNR by up to 86%.
 HOMOMORPHIC_GAMMA_LOW_CANDIDATES = [0.5, 0.75, 0.9, 1.0]
-HOMOMORPHIC_GAMMA_HIGH_CANDIDATES = [1.0, 1.25, 1.5, 2.0]
+HOMOMORPHIC_GAMMA_HIGH_CANDIDATES = [1.25, 1.5, 2.0]
 HOMOMORPHIC_CUTOFF_D0_CANDIDATES = [10, 30, 80]
-# After exp(), the image is stretched back to 0-255 between these percentiles
-# (pixels beyond are clipped) so a few extreme pixels cannot squash the rest.
-HOMOMORPHIC_OUTPUT_PERCENTILES = (0.5, 99.5)
 
-# --- CLAHE vs global histogram equalisation ---
-# Clip limit: how much each tile's histogram may peak before clipping.
-# Higher = stronger contrast but more noise amplification; 1.0 = gentlest.
-# CHOSEN: clip 1.0, 16x16 tiles - every CLAHE setting LOWERED CNR slightly (it also
-# stretches the fat/muscle around the kidney); this one least (median 3.75 vs 3.94
-# before CLAHE). Global histogram equalisation was far worse (2.39). CLAHE stays in the
-# chain by design decision; revisit its settings with Dice in step 3.
-CLAHE_CLIP_LIMIT = 1.0
-# Number of tiles (rows, cols). More tiles = more local adaptation but more patchy look.
-CLAHE_TILE_GRID = (16, 16)
-CLAHE_CLIP_CANDIDATES = [1.0, 2.0, 3.0, 4.0]
-CLAHE_TILE_CANDIDATES = [(4, 4), (8, 8), (16, 16)]
+# --- How each algorithm's settings are chosen (training only) ---
+# Smoothing filters (median, anisotropic diffusion, Gaussian low-pass): the highest
+# CNR among settings that keep at least this fraction of the kidney's edge strength
+# (metrics.edge_strength_on_boundary). Without it, CNR alone would always pick the
+# blurriest setting. Raise it = only very gentle smoothing allowed; lower it = more blur.
+# Contrast and sharpening (CLAHE, homomorphic): the highest CNR.
+MIN_EDGE_STRENGTH_RATIO = 0.9
+
+# Which statistic over the 48 training slices decides every setting: "median" or "mean".
+# Median, so that a few slices with an unusually quiet background ring (and so a very
+# high CNR) cannot decide the winner on their own.
+SELECTION_STATISTIC = "median"
 
 # --- CNR measurement ---
 # Background for CNR = a ring of this many pixels just outside the ground-truth
 # kidney (about 6-9 mm at these scans' pixel sizes). Wider ring = more background
 # pixels (stabler std) but reaches into more unrelated organs.
 CNR_BACKGROUND_RING_PX = 10
+
+# --- The six algorithms, and the one whose output goes to Phase 2 ---
+PHASE1_ALGORITHMS = ["histogram_equalisation", "clahe", "anisotropic_diffusion",
+                     "median", "gaussian_lowpass", "homomorphic"]
+# Chosen by PSNR + CNR on the training slices (step 2). RULE: among the six, keep those
+# whose PSNR is at least 30 dB (the output stays close to the input: an average change
+# below about 8 grey levels, so grey levels were not remapped across the whole image),
+# then take the highest CNR (the kidney stands out most from the tissue around it,
+# which is what thresholding and edge detection need).
+# CHOSEN: anisotropic diffusion - highest training CNR (mean 4.21, median 3.21; the
+# normalised input has 3.41 / 2.97) with PSNR 40.2 dB. Runner-up: median 3x3 (CNR 3.77,
+# PSNR 44.4 dB). HE, CLAHE and homomorphic fall below 30 dB and lower CNR.
+PHASE1_ALGORITHM_FOR_SEGMENTATION = "anisotropic_diffusion"
 
 # =============================================================================
 # 4. PHASE 2 - SEGMENTATION
@@ -377,8 +402,8 @@ PREDICTED_CONTOUR_COLOUR = "red"                # detected mask = red contour
 GROUND_TRUTH_CONTOUR_COLOUR = "lime"            # ground truth = green contour
 N_BEST_EXAMPLES = 3                             # how many best-Dice slices to save as figures
 N_WORST_EXAMPLES = 6                            # how many worst-Dice TEST slices (failure cases) to save per strategy
-EXAMPLE_TRAIN_SLICE = (23, 57)                  # (case, slice) used for training example figures (a mid-kidney slice)
-EXAMPLE_HARD_TEST_SLICE = (22, 239)             # (case, slice) from the hardest test patient (noisy 0.5 mm scan)
+EXAMPLE_TRAIN_SLICE = (20, 31)                  # (case, slice) for training example figures: mid-kidney, both kidneys, no tumour
+EXAMPLE_HARD_TEST_SLICE = (37, 44)              # (case, slice) for the hard test example: 5 mm scan, large dark lesion in the left kidney
 
 # =============================================================================
 # 7. FINAL EVALUATION (scripts/step5_evaluate_test_set.py) - analysis only, no tuning

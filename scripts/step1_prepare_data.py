@@ -32,7 +32,7 @@ import pandas as pd  # noqa: E402
 
 import config  # noqa: E402
 from src import data_loading  # noqa: E402
-from src.phase1_enhancement import apply_hu_window  # noqa: E402
+from src.phase1_enhancement import normalise_by_contrast_stretching  # noqa: E402
 
 
 def extract_and_save_patient_slices(case_id: int) -> list[dict]:
@@ -77,8 +77,9 @@ def extract_and_save_patient_slices(case_id: int) -> list[dict]:
 def save_overview_figure(summary: pd.DataFrame, output_path: Path) -> None:
     """Draw all slices in a grid: one row per patient, top-to-bottom of the kidney left-to-right.
 
-    Each panel shows the soft-tissue window with the ground-truth kidney outlined in
-    green, titled with case, slice number and train/test.
+    Each panel shows the slice normalised by full-range contrast stretching (no HU
+    window) with the ground-truth kidney outlined in green, titled with case, slice
+    number and train/test.
 
     Inputs:
         summary: the dataset summary table (one row per slice, with a "split" column).
@@ -98,7 +99,7 @@ def save_overview_figure(summary: pd.DataFrame, output_path: Path) -> None:
             slice_data = data_loading.load_slice(
                 data_loading.slice_file_path(row["case_id"], row["slice_index"]))
 
-            axis.imshow(apply_hu_window(slice_data["hu"]), cmap="gray")
+            axis.imshow(normalise_by_contrast_stretching(slice_data["hu"]), cmap="gray", vmin=0, vmax=255)
             if slice_data["ground_truth"].any():
                 axis.contour(slice_data["ground_truth"], levels=[0.5],
                              colors=config.GROUND_TRUTH_CONTOUR_COLOUR, linewidths=0.8)
@@ -108,7 +109,7 @@ def save_overview_figure(summary: pd.DataFrame, output_path: Path) -> None:
                            fontsize=7, color=title_colour)
             axis.axis("off")
 
-    figure.suptitle("All 72 slices (soft-tissue window W400/L40). Green = ground-truth kidney (labels 1+2+3).\n"
+    figure.suptitle("All 72 slices (full-range contrast stretching). Green = ground-truth kidney (labels 1+2+3).\n"
                     "Each row = one patient, kidney top (left) to bottom (right). Blue title = train, red = test.",
                     fontsize=10)
     figure.tight_layout(rect=(0, 0, 1, 0.98))

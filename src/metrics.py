@@ -20,7 +20,7 @@ def psnr(reference: np.ndarray, test: np.ndarray, max_value: float = 255.0) -> f
     PSNR = 10 * log10(MAX^2 / MSE), where MSE is the mean squared pixel difference.
 
     IMPORTANT - what PSNR does and does NOT tell us here: we have no noise-free
-    "clean" CT to compare against, so the reference is the windowed (unfiltered)
+    "clean" CT to compare against, so the reference is the normalised (unfiltered)
     slice. PSNR therefore measures how CLOSE the output stays to the input, not how
     well noise was removed. A filter that does nothing scores infinity; a filter that
     removes a lot of noise necessarily scores lower. Read it together with CNR and
@@ -97,7 +97,7 @@ def cnr(image: np.ndarray, tissue_mask: np.ndarray, background_mask: np.ndarray)
 def edge_strength_on_boundary(image: np.ndarray, kidney_mask: np.ndarray) -> float:
     """Average gradient magnitude (Sobel) on the ground-truth kidney boundary.
 
-    Used as a ratio: edge_strength(filtered) / edge_strength(windowed input).
+    Used as a ratio: edge_strength(filtered) / edge_strength(normalised input).
     1.0 = the kidney edge is as sharp as before; below 1 = the filter blurred it.
     This turns the goal "remove noise without blurring organ edges" into a number.
 
