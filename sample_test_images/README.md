@@ -1,15 +1,20 @@
 # Sample test images
 
-The 24 TEST slices used for the final evaluation (KiTS23 cases
-13, 16, 20, 22; 6 slices each), included because
-the results can be checked without downloading the full dataset.
+The 24 TEST slices used for the final evaluation (KiTS23 cases 16, 19, 23, 37; 6 slices each),
+included so the results can be checked without downloading the full dataset.
 
-- `case_XXXXX_slice_YYY.npz` - raw data: `hu` (int16 Hounsfield Units, not windowed),
-  `kidney_mask` (1 = kidney, KiTS labels 1+2+3), `label_map` (KiTS labels 0-3),
-  `pixel_spacing` (row_mm, col_mm), `case_id`, `slice_index`. Load with `numpy.load`.
-- `case_XXXXX_slice_YYY.png` - preview only: soft-tissue window
-  [-50, 250] HU
-  mapped to 0-255. Use the `.npz` for processing (the PNG has lost the HU values).
+For each slice `case_XXXXX_slice_YYY`:
+- `.npz` - the raw data: `hu` (int16 raw CT values), `kidney_mask` (1 = kidney, KiTS labels 1+2+3),
+  `label_map` (KiTS labels 0-3), `pixel_spacing` (row_mm, col_mm), `case_id`, `slice_index`.
+  Load with `numpy.load`.
+- `.png` - the NORMALISED slice: 8-bit greyscale, stretched from the slice's own lowest value
+  (0) to its own highest value (255). This is exactly the first step of the pipeline, so
+  `src.pipeline.segment_kidney` gives the same mask from this PNG as from the `.npz`.
+- `_mask.png` - the ground-truth kidney mask: 255 = kidney (KiTS labels 1+2+3), 0 = not kidney.
+
+PNGs from other sources may be scaled differently (another window, another grey-level range,
+other software) and can give different results. The PNG has no pixel spacing, so the size
+features use a typical spacing (0.81 mm); the mask itself does not depend on it.
 
 Orientation: standard radiology view (patient's front at the top, patient's right on the image left).
 
@@ -22,5 +27,5 @@ corticomedullary-phase CT. arXiv:2307.01984.
 
 The KiTS23 data is licensed under **CC BY-NC-SA 4.0**
 (https://creativecommons.org/licenses/by-nc-sa/4.0/): attribution, non-commercial use
-only, and derivatives shared under the same licence. These slices are extracted from the
-original volumes without modification of their values.
+only, and derivatives shared under the same licence. The `.npz` slices are extracted from
+the original volumes without changing their values; the PNGs are derived from them.

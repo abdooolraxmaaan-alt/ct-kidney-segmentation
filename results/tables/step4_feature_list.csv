@@ -1,4 +1,4 @@
-feature,group,unit,lecturer_term
+feature,group,unit,descriptor_name
 area_mm2,shape,mm^2,Area
 perimeter_mm,shape,mm,Perimeter (length of boundary)
 compactness,shape,-,Compactness (perimeter^2 / area)

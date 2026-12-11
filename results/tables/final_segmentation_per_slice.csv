@@ -1,0 +1,145 @@
+split,case_id,slice_index,algorithm,dice,iou,precision,recall,kidney_px,predicted_px,tumour_in_slice,cyst_in_slice,sliver_kidney,failure_cause,reason
+train,12,14,canny,0.0,0.0,0.0,0.0,1903,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,12,14,global_threshold,0.0,0.0,0.0,0.0,1903,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,12,18,canny,0.5978,0.4264,0.9936,0.4275,8357,3596,True,False,False,outline not closed,missed left kidney: outline not closed / filled
+train,12,18,global_threshold,0.0,0.0,0.0,0.0,8357,0,True,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,12,23,canny,0.2462,0.1404,0.9803,0.1408,14832,2130,True,False,False,outline not closed,missed left kidney: outline not closed / filled
+train,12,23,global_threshold,0.3256,0.1944,0.8742,0.2,14832,3394,True,False,False,merged with a neighbour,"missed left kidney: merged with a neighbour, outside the size/position zone"
+train,12,27,canny,0.3245,0.1937,0.8356,0.2013,11260,2713,True,False,False,outline not closed,missed left kidney: outline not closed / filled
+train,12,27,global_threshold,0.0,0.0,0.0,0.0,11260,0,True,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,12,32,canny,0.4688,0.3062,0.3185,0.8877,3893,10851,True,False,True,outline not closed,missed right kidney: outline not closed / filled
+train,12,32,global_threshold,0.0,0.0,0.0,0.0,3893,4994,True,False,True,removed by the opening,"missed right kidney: removed by the opening; missed left kidney: merged with a neighbour, outside the size/position zone"
+train,12,36,canny,0.5878,0.4162,0.4207,0.975,2478,5743,False,False,False,false kidney,false right kidney (no kidney on this side)
+train,12,36,global_threshold,0.0,0.0,0.0,0.0,2478,1933,False,False,False,false kidney,"false right kidney (no kidney on this side); missed left kidney: merged with a neighbour, outside the size/position zone"
+train,17,23,canny,0.8448,0.7313,0.76,0.9509,4056,5075,False,False,False,false kidney,false right kidney (no kidney on this side)
+train,17,23,global_threshold,0.0,0.0,0.0,0.0,4056,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,17,27,canny,0.9194,0.8507,0.9582,0.8836,7593,7002,False,False,False,,
+train,17,27,global_threshold,0.7179,0.56,0.7683,0.6738,7593,6659,False,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,17,31,canny,0.9418,0.8899,0.9215,0.9629,10545,11019,False,False,False,,
+train,17,31,global_threshold,0.0,0.0,0.0,0.0,10545,5619,False,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone; missed left kidney: another blob in the zone was picked"
+train,17,35,canny,0.9654,0.9332,0.9516,0.9797,10878,11199,True,False,False,,
+train,17,35,global_threshold,0.55,0.3793,0.9652,0.3845,10878,4334,True,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,17,39,canny,0.6363,0.4666,0.9976,0.4671,8863,4150,True,False,False,under-segmented,under-segmented (recall 47%)
+train,17,39,global_threshold,0.0,0.0,0.0,0.0,8863,0,True,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,17,43,canny,0.8171,0.6907,0.7224,0.9403,3819,4971,False,False,False,false kidney,false left kidney (no kidney on this side)
+train,17,43,global_threshold,0.969,0.9398,0.9809,0.9573,3819,3727,False,False,False,,
+train,18,58,canny,0.9329,0.8742,0.9976,0.876,3356,2947,False,False,False,,
+train,18,58,global_threshold,0.9659,0.9341,0.9915,0.9416,3356,3187,False,False,False,,
+train,18,65,canny,0.9467,0.8988,0.916,0.9795,7460,7977,True,False,False,,
+train,18,65,global_threshold,0.8502,0.7394,0.9379,0.7775,7460,6184,True,False,False,,
+train,18,73,canny,0.8905,0.8026,0.8277,0.9637,7360,8570,True,False,False,,
+train,18,73,global_threshold,0.5867,0.4151,0.7044,0.5027,7360,5253,True,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,18,80,canny,0.9095,0.834,0.8425,0.9881,7486,8780,False,False,False,,
+train,18,80,global_threshold,0.5482,0.3776,0.6132,0.4956,7486,6050,False,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,18,88,canny,0.9511,0.9068,0.9289,0.9745,5684,5963,False,False,False,,
+train,18,88,global_threshold,0.8148,0.6874,0.9488,0.7139,5684,4277,False,False,False,under-segmented,under-segmented (recall 71%)
+train,18,95,canny,0.9023,0.822,0.9982,0.8232,2047,1688,False,False,True,,
+train,18,95,global_threshold,0.6062,0.4349,0.4349,1.0,2047,4707,False,False,True,leak,leaked into neighbouring tissue (precision 43%)
+train,20,23,canny,0.936,0.8798,0.9981,0.8812,3047,2690,False,False,True,,
+train,20,23,global_threshold,0.7778,0.6364,1.0,0.6364,3047,1939,False,False,True,removed by the opening,missed right kidney: removed by the opening
+train,20,27,canny,0.9708,0.9433,0.9695,0.9721,5732,5747,True,False,False,,
+train,20,27,global_threshold,0.863,0.759,0.9768,0.7729,5732,4535,True,False,False,,
+train,20,31,canny,0.9082,0.8318,0.8393,0.9893,6188,7294,False,False,False,,
+train,20,31,global_threshold,0.9083,0.832,0.8834,0.9346,6188,6546,False,False,False,,
+train,20,35,canny,0.9639,0.9303,0.9679,0.9599,6728,6672,False,False,False,,
+train,20,35,global_threshold,0.8848,0.7934,0.9913,0.7989,6728,5422,False,False,False,,
+train,20,39,canny,0.9516,0.9077,0.9466,0.9567,5408,5466,False,False,False,,
+train,20,39,global_threshold,0.8655,0.7629,0.9952,0.7657,5408,4161,False,False,False,,
+train,20,43,canny,0.9847,0.9699,0.9937,0.9759,1786,1754,False,False,False,,
+train,20,43,global_threshold,0.5815,0.4099,0.4184,0.953,1786,4068,False,False,False,false kidney,false left kidney (no kidney on this side)
+train,21,14,canny,0.8107,0.6817,0.959,0.7021,1833,1342,True,True,False,lesion not captured,"tumour/cyst not captured, different intensity (recall 70%)"
+train,21,14,global_threshold,0.0,0.0,0.0,0.0,1833,0,True,True,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,21,18,canny,0.9359,0.8796,0.9666,0.9071,6288,5901,True,True,False,,
+train,21,18,global_threshold,0.7116,0.5523,0.9802,0.5585,6288,3583,True,True,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,21,21,canny,0.9001,0.8184,0.8427,0.9659,7046,8076,False,False,False,,
+train,21,21,global_threshold,0.7924,0.6562,0.9923,0.6595,7046,4683,False,False,False,under-segmented,under-segmented (recall 66%)
+train,21,25,canny,0.7426,0.5906,0.9023,0.631,7476,5228,False,True,False,under-segmented,under-segmented (recall 63%)
+train,21,25,global_threshold,0.7549,0.6062,0.9965,0.6075,7476,4558,False,True,False,under-segmented,under-segmented (recall 61%)
+train,21,28,canny,0.9585,0.9203,0.9386,0.9793,6145,6412,False,False,False,,
+train,21,28,global_threshold,0.7356,0.5818,1.0,0.5818,6145,3575,False,False,False,under-segmented,under-segmented (recall 58%)
+train,21,32,canny,0.6344,0.4646,0.5016,0.863,1679,2889,False,False,True,outline not closed,missed right kidney: outline not closed / filled
+train,21,32,global_threshold,0.9206,0.8528,0.9911,0.8594,1679,1456,False,False,True,,
+train,22,171,canny,0.863,0.759,0.7637,0.9921,2013,2615,False,False,False,,
+train,22,171,global_threshold,0.6717,0.5057,0.5117,0.9771,2013,3844,False,False,False,false kidney,false right kidney (no kidney on this side)
+train,22,205,canny,0.9005,0.8191,0.8445,0.9646,4543,5189,False,False,True,,
+train,22,205,global_threshold,0.5398,0.3697,0.9803,0.3724,4543,1726,False,False,True,removed by the opening,missed right kidney: removed by the opening
+train,22,239,canny,0.9426,0.8915,0.9047,0.9838,6797,7391,False,False,False,,
+train,22,239,global_threshold,0.0,0.0,0.0,0.0,6797,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,22,272,canny,0.9706,0.9429,0.9459,0.9966,7458,7858,False,False,False,,
+train,22,272,global_threshold,0.6097,0.4386,0.993,0.4399,7458,3304,False,False,False,merged with a neighbour,"missed left kidney: merged with a neighbour, outside the size/position zone"
+train,22,306,canny,0.9721,0.9456,0.9543,0.9905,5972,6198,False,False,False,,
+train,22,306,global_threshold,0.8777,0.7821,0.9806,0.7944,5972,4838,False,False,False,,
+train,22,340,canny,0.975,0.9512,0.9746,0.9753,2677,2679,True,False,False,,
+train,22,340,global_threshold,0.9573,0.9181,0.992,0.9249,2677,2496,True,False,False,,
+train,36,32,canny,0.921,0.8536,1.0,0.8536,2404,2052,False,False,False,,
+train,36,32,global_threshold,0.9251,0.8606,1.0,0.8606,2404,2069,False,False,False,,
+train,36,39,canny,0.9615,0.9259,0.9772,0.9463,8622,8349,False,False,False,,
+train,36,39,global_threshold,0.654,0.4859,0.9962,0.4868,8622,4213,False,False,False,under-segmented,under-segmented (recall 49%)
+train,36,46,canny,0.9544,0.9127,0.9526,0.9561,11823,11866,True,False,False,,
+train,36,46,global_threshold,0.8528,0.7433,0.9998,0.7435,11823,8792,True,False,False,,
+train,36,53,canny,0.6161,0.4452,0.9228,0.4625,12693,6361,True,False,False,under-segmented,under-segmented (recall 46%)
+train,36,53,global_threshold,0.9184,0.8492,0.9959,0.8521,12693,10860,True,False,False,,
+train,36,60,canny,0.9655,0.9333,0.9783,0.9531,10012,9754,True,False,False,,
+train,36,60,global_threshold,0.9166,0.846,0.9978,0.8476,10012,8505,True,False,False,,
+train,36,67,canny,0.8978,0.8146,0.9898,0.8215,2846,2362,False,False,True,,
+train,36,67,global_threshold,0.838,0.7211,0.9942,0.7242,2846,2073,False,False,True,removed by the opening,missed left kidney: removed by the opening
+train,38,6,canny,0.2849,0.1661,0.9982,0.1662,3328,554,False,False,False,merged with a neighbour,"missed left kidney: merged with a neighbour, outside the size/position zone"
+train,38,6,global_threshold,0.616,0.4451,0.9318,0.46,3328,1643,False,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,38,10,canny,0.9741,0.9494,0.9833,0.965,9147,8977,False,False,False,,
+train,38,10,global_threshold,0.6461,0.4772,0.9883,0.4799,9147,4442,False,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,38,14,canny,0.9596,0.9223,0.9561,0.9631,10439,10516,False,False,False,,
+train,38,14,global_threshold,0.5903,0.4188,0.9885,0.4208,10439,4444,False,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,38,19,canny,0.5771,0.4055,0.8365,0.4405,10605,5584,True,False,False,outline not closed,missed right kidney: outline not closed / filled
+train,38,19,global_threshold,0.6053,0.434,0.9955,0.4349,10605,4633,True,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+train,38,23,canny,0.5057,0.3384,0.8611,0.358,8794,3656,True,False,False,outline not closed,missed right kidney: outline not closed / filled
+train,38,23,global_threshold,0.0,0.0,0.0,0.0,8794,0,True,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+train,38,27,canny,0.9594,0.9219,0.9947,0.9265,3211,2991,True,False,True,,
+train,38,27,global_threshold,0.8395,0.7234,0.9928,0.7272,3211,2352,True,False,True,removed by the opening,missed left kidney: removed by the opening
+test,16,46,canny,0.6101,0.439,0.9978,0.4394,4108,1809,False,False,False,under-segmented,under-segmented (recall 44%)
+test,16,46,global_threshold,0.0,0.0,0.0,0.0,4108,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,16,54,canny,0.5772,0.4056,0.9903,0.4072,12059,4959,True,False,False,outline not closed,missed left kidney: outline not closed / filled
+test,16,54,global_threshold,0.0,0.0,0.0,0.0,12059,0,True,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,16,62,canny,0.5643,0.3931,0.9803,0.3962,12042,4867,True,False,False,merged with a neighbour,"missed left kidney: merged with a neighbour, outside the size/position zone"
+test,16,62,global_threshold,0.0,0.0,0.0,0.0,12042,0,True,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,16,70,canny,0.9762,0.9534,0.982,0.9704,9619,9505,False,False,False,,
+test,16,70,global_threshold,0.0,0.0,0.0,0.0,9619,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,16,78,canny,0.9755,0.9522,0.9884,0.963,7184,6999,False,False,False,,
+test,16,78,global_threshold,0.0,0.0,0.0,0.0,7184,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,16,86,canny,0.9237,0.8582,0.9987,0.8591,2676,2302,False,False,True,,
+test,16,86,global_threshold,0.0,0.0,0.0,0.0,2676,0,False,False,True,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,19,35,canny,0.7959,0.6609,0.9957,0.6628,2088,1390,False,False,True,outline not closed,missed left kidney: outline not closed / filled
+test,19,35,global_threshold,0.0,0.0,0.0,0.0,2088,0,False,False,True,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,19,41,canny,0.9498,0.9045,0.9454,0.9543,6786,6850,True,False,False,,
+test,19,41,global_threshold,0.0,0.0,0.0,0.0,6786,0,True,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,19,46,canny,0.9369,0.8813,0.8955,0.9823,7550,8281,False,False,False,,
+test,19,46,global_threshold,0.9379,0.8831,0.9267,0.9494,7550,7735,False,False,False,,
+test,19,52,canny,0.9443,0.8944,0.9149,0.9756,5776,6159,False,False,False,,
+test,19,52,global_threshold,0.7566,0.6085,0.9736,0.6188,5776,3671,False,False,False,under-segmented,under-segmented (recall 62%)
+test,19,57,canny,0.9581,0.9197,0.9563,0.96,4674,4692,False,False,False,,
+test,19,57,global_threshold,0.8281,0.7066,0.9767,0.7187,4674,3439,False,False,False,under-segmented,under-segmented (recall 72%)
+test,19,63,canny,0.9139,0.8414,1.0,0.8414,1009,849,False,False,False,,
+test,19,63,global_threshold,0.9462,0.8979,0.942,0.9504,1009,1018,False,False,False,,
+test,23,42,canny,0.9534,0.911,0.9953,0.9149,5278,4852,False,False,False,,
+test,23,42,global_threshold,0.0,0.0,0.0,0.0,5278,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,23,49,canny,0.9665,0.9352,0.9507,0.9829,9163,9473,True,False,False,,
+test,23,49,global_threshold,0.0,0.0,0.0,0.0,9163,0,True,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,23,57,canny,0.6309,0.4608,0.8216,0.5121,8913,5555,False,False,False,outline not closed,missed right kidney: outline not closed / filled
+test,23,57,global_threshold,0.0,0.0,0.0,0.0,8913,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,23,64,canny,0.9521,0.9085,0.9302,0.975,7690,8061,False,False,False,,
+test,23,64,global_threshold,0.0,0.0,0.0,0.0,7690,0,False,False,False,nothing kept,nothing kept: no candidate inside the learned position/size zone
+test,23,72,canny,0.9807,0.9621,0.9898,0.9716,5819,5712,False,False,False,,
+test,23,72,global_threshold,0.0,0.0,0.0,0.0,5819,1366,False,False,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone; missed left kidney: another blob in the zone was picked"
+test,23,79,canny,0.978,0.9569,0.9979,0.9589,1969,1892,False,False,False,,
+test,23,79,global_threshold,0.9634,0.9294,1.0,0.9294,1969,1830,False,False,False,,
+test,37,22,canny,0.7884,0.6506,0.9924,0.6539,2401,1582,False,False,True,outline not closed,missed right kidney: outline not closed / filled
+test,37,22,global_threshold,0.7656,0.6202,1.0,0.6202,2401,1489,False,False,True,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+test,37,27,canny,0.531,0.3615,0.7066,0.4253,6972,4196,False,True,False,outline not closed,missed right kidney: outline not closed / filled
+test,37,27,global_threshold,0.3225,0.1922,0.9853,0.1928,6972,1364,False,True,False,merged with a neighbour,"missed right kidney: merged with a neighbour, outside the size/position zone"
+test,37,33,canny,0.5617,0.3905,0.8369,0.4227,9118,4605,True,True,False,outline not closed,missed left kidney: outline not closed / filled
+test,37,33,global_threshold,0.9236,0.8581,0.9525,0.8965,9118,8582,True,True,False,,
+test,37,38,canny,0.4535,0.2932,0.9074,0.3023,11341,3778,True,True,False,outline not closed,missed left kidney: outline not closed / filled
+test,37,38,global_threshold,0.3977,0.2482,0.7485,0.2708,11341,4103,True,True,False,merged with a neighbour,"missed left kidney: merged with a neighbour, outside the size/position zone"
+test,37,44,canny,0.2402,0.1365,0.9898,0.1367,9224,1274,True,True,False,outline not closed,missed left kidney: outline not closed / filled
+test,37,44,global_threshold,0.2383,0.1352,0.9796,0.1356,9224,1277,True,True,False,merged with a neighbour,"missed left kidney: merged with a neighbour, outside the size/position zone"
+test,37,49,canny,0.0,0.0,0.0,0.0,3857,602,True,False,False,false kidney,false right kidney (no kidney on this side); missed left kidney: outline not closed / filled
+test,37,49,global_threshold,0.0,0.0,0.0,0.0,3857,1861,True,False,False,false kidney,"false right kidney (no kidney on this side); missed left kidney: merged with a neighbour, outside the size/position zone"

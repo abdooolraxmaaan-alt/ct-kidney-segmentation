@@ -6,7 +6,7 @@ Run from the project folder:  .venv/bin/python scripts/step4_train_classifier.py
     1. segment every image (train and test) with the final Phase 2 algorithm and
        measure 19 features on its mask: 10 shape, 5 GLCM, 4 grey-level statistics
        (GLCM and grey levels on the NORMALISED image, not the diffusion output)
-    2. the group CSV: one row per image (48 train, 24 test) with case, slice, Kidney
+    2. the feature table (CSV): one row per image (48 train, 24 test) with case, slice, Kidney
        and Tumor labels, plus 20 all-zero rows (15 train, 5 test)
     3. rank the features on the Tumor label, training images with a non-empty mask (|Cohen's d|)
     4. for each label (Kidney, Tumor): standardise -> k-NN, k tuned by 5-fold CV
@@ -18,8 +18,8 @@ The Kidney label is trivially separated by the all-zero rows (they have every fe
 informative one. Only training rows are used to choose anything.
 
 Outputs:
-    results/tables/step4_features.csv               the group CSV (config.FEATURE_TABLE_CSV)
-    results/tables/step4_feature_list.csv           feature -> group, unit, lecture term
+    results/tables/step4_features.csv               the feature table (config.FEATURE_TABLE_CSV)
+    results/tables/step4_feature_list.csv           feature -> group, unit, descriptor name
     results/tables/step4_feature_ranking_tumor.csv
     results/tables/step4_k_tuning.csv
     results/tables/step4_classification_results.csv CV (training) and test, both labels
@@ -96,7 +96,7 @@ def segment_and_measure(job: tuple[dict, dict]) -> dict:
 
 
 def build_feature_table(train_slices: list[dict], test_slices: list[dict]) -> pd.DataFrame:
-    """The group CSV: real images (train, then test) and the all-zero rows (15 train, 5 test)."""
+    """The feature table: real images (train, then test) and the all-zero rows (15 train, 5 test)."""
     rows = [cls.image_row(s, s["features"], "train") for s in train_slices]
     rows += cls.all_zero_rows(config.N_ALL_ZERO_ROWS_TRAIN, "train", first_number=1)
     rows += [cls.image_row(s, s["features"], "test") for s in test_slices]
@@ -245,7 +245,7 @@ def figure_top_tumor_features(table: pd.DataFrame, ranking: pd.DataFrame, n_feat
             jitter = random_generator.uniform(-0.12, 0.12, len(values))
             axis.scatter(position + jitter, values, s=14, color="tab:blue", alpha=0.7, zorder=3)
         d = ranking.set_index("feature").loc[feature, "cohens_d"]
-        axis.set_title(f"{feature}\n{cls.LECTURER_TERMS[feature]}\nCohen's d = {d:.2f}", fontsize=8)
+        axis.set_title(f"{feature}\n{cls.DESCRIPTOR_NAMES[feature]}\nCohen's d = {d:.2f}", fontsize=8)
         axis.grid(axis="y", alpha=0.3)
     figure.suptitle(f"Top-ranked features for the Tumor label ({len(train)} training images with a non-empty mask; "
                     "one dot per image)", fontsize=10)
@@ -310,8 +310,8 @@ def main() -> None:
         empty = sum(not s["final_mask"].any() for s in slices)
         print(f"    {name}: {len(slices)} images, {empty} with an empty mask (all-zero features)")
 
-    # ---- 2. The group CSV ----
-    print("\n2) The group CSV")
+    # ---- 2. The feature table ----
+    print("\n2) The feature table (CSV)")
     table = build_feature_table(train_slices, test_slices)
     config.FEATURE_TABLE_CSV.parent.mkdir(parents=True, exist_ok=True)
     table.round(4).to_csv(config.FEATURE_TABLE_CSV, index=False)
@@ -322,7 +322,7 @@ def main() -> None:
     feature_list = pd.DataFrame({"feature": cls.FEATURE_COLUMNS,
                                  "group": [FEATURE_GROUPS[f] for f in cls.FEATURE_COLUMNS],
                                  "unit": [FEATURE_UNITS.get(f, "-") for f in cls.FEATURE_COLUMNS],
-                                 "lecturer_term": [cls.LECTURER_TERMS[f] for f in cls.FEATURE_COLUMNS]})
+                                 "descriptor_name": [cls.DESCRIPTOR_NAMES[f] for f in cls.FEATURE_COLUMNS]})
     save_table(feature_list, "step4_feature_list.csv")
 
     # ---- 3. Ranking on the Tumor label (training, real images) ----

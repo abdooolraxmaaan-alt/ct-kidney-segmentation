@@ -6,14 +6,14 @@ Run from the project folder:  .venv/bin/python scripts/run_all.py
 Steps (each is a separate script, run as its own process so nothing carries over
 between steps except the files each step writes):
     1. step1_prepare_data.py          raw KiTS23 volumes -> 72 slices, 8/4 patient split
-    2. step2_compare_enhancement.py   Phase 1 comparisons (PSNR, CNR)
-    3. step3_compare_segmentation.py  Phase 2 comparisons (Dice, IoU) + learned priors
-    4. step4_train_classifier.py      Phase 3 features, feature selection, k-NN, nested CV
-    5. step5_evaluate_test_set.py     final evaluation, failure analysis, test-image export
+    2. step2_compare_enhancement.py   Phase 1: normalisation, six enhancement algorithms (PSNR, CNR)
+    3. step3_compare_segmentation.py  Phase 2: global thresholding vs Canny (Dice, IoU) + kidney zones
+    4. step4_train_classifier.py      Phase 3: 19 features per image, feature table, k-NN for Kidney and Tumor
+    5. step5_evaluate_test_set.py     final evaluation (test set scored here), failure analysis, test-image export
 
 Runs reproducibly from raw CT data to final classification: every setting comes
-from config.py and every
-random choice uses config.RANDOM_SEED, so two runs give the same numbers.
+from config.py and every random choice uses config.RANDOM_SEED, so two runs give the
+same numbers.
 Stops at the first step that fails.
 """
 

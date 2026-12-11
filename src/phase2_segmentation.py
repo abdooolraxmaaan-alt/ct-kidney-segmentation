@@ -17,6 +17,7 @@ Phase 2 covers:
     3. one-kidney-per-side rule filter, with position and size zones learned from
        TRAINING ground truth only                          -> learn_kidney_zones, select_kidney_blobs_by_rules
     4. Dice and IoU                                        -> metrics.py
+    5. why a slice failed (evaluation only, uses the ground truth) -> explain_segmentation_failure
 
 One slice end to end (segment_slice):
     normalised slice   -> remove_background -> body mask -> body_geometry (anchor for the zones)
@@ -550,3 +551,76 @@ def segment_slice(enhanced_image: np.ndarray, body_mask: np.ndarray, geometry: d
     result["candidates"] = candidates
     result["final"] = kept
     return result
+
+
+# =============================================================================
+# 7. Explaining failures (evaluation only - uses the ground truth)
+# =============================================================================
+def explain_segmentation_failure(result: dict, ground_truth: np.ndarray, label_map: np.ndarray,
+                                 geometry: dict, algorithm: str) -> list[tuple[str, str]]:
+    """Rule-based reasons why a predicted mask disagrees with the ground truth.
+
+    For EVALUATION only: it compares the result with the ground truth after the
+    segmentation is finished, and is never used to segment.
+
+    Checks, in order: nothing kept; for each side, a kidney missed (and at which
+    stage it was lost) or a blob kept where there is no kidney; then, if both sides are
+    right, leakage (precision < 75%), under-segmentation (recall < 75%; flagged as
+    tumour/cyst when most missed pixels are lesion), otherwise boundary disagreement.
+
+    Inputs:
+        result: from segment_slice (with "final", "candidates", "steps").
+        ground_truth: 2D boolean kidney mask.  label_map: KiTS labels 0-3.
+        geometry: from body_geometry.  algorithm: "global_threshold" or "canny".
+    Outputs:
+        List of (category, explanation) pairs; the first is the primary reason.
+        Categories: "nothing kept", "below the threshold", "removed by the opening",
+        "outline not closed", "wrong blob picked", "merged with a neighbour",
+        "false kidney", "leak", "lesion not captured", "under-segmented",
+        "boundary disagreement".
+    """
+    predicted = result["final"]
+    truth_by_side = ground_truth_kidney_per_side(ground_truth, geometry)
+    on_patient_right = np.indices(ground_truth.shape)[1] < geometry["midline_col"]
+    side_names = {"patient_right": "right", "patient_left": "left"}
+
+    if not predicted.any():
+        return [("nothing kept", "nothing kept: no candidate inside the learned position/size zone")]
+
+    reasons = []
+    for side, side_zone in zip(SIDES, [on_patient_right, ~on_patient_right]):
+        name = side_names[side]
+        predicted_side, truth_side = predicted & side_zone, truth_by_side[side]
+        if truth_side is None:
+            if predicted_side.sum() >= config.MIN_OBJECT_AREA_PX:
+                reasons.append(("false kidney", f"false {name} kidney (no kidney on this side)"))
+            continue
+        if (predicted_side & truth_side).sum() / truth_side.sum() >= 0.1:
+            continue  # this side's kidney was found
+        in_candidates = (result["candidates"] & truth_side).sum() / truth_side.sum()
+        if algorithm == "global_threshold" and \
+                (result["steps"]["1 global threshold (bright side)"] & truth_side).sum() / truth_side.sum() < 0.5:
+            reasons.append(("below the threshold", f"missed {name} kidney: mostly below the threshold"))
+        elif in_candidates < 0.5:
+            if algorithm == "canny":
+                reasons.append(("outline not closed", f"missed {name} kidney: outline not closed / filled"))
+            else:
+                reasons.append(("removed by the opening", f"missed {name} kidney: removed by the opening"))
+        elif predicted_side.any():
+            reasons.append(("wrong blob picked", f"missed {name} kidney: another blob in the zone was picked"))
+        else:
+            reasons.append(("merged with a neighbour",
+                            f"missed {name} kidney: merged with a neighbour, outside the size/position zone"))
+    if reasons:
+        return reasons
+
+    overlap = (predicted & ground_truth).sum()
+    precision, recall = overlap / predicted.sum(), overlap / ground_truth.sum()
+    if precision < 0.75:
+        return [("leak", f"leaked into neighbouring tissue (precision {precision:.0%})")]
+    if recall < 0.75:
+        missed_labels = label_map[ground_truth & ~predicted]
+        if np.isin(missed_labels, (config.TUMOUR_LABEL, config.CYST_LABEL)).mean() > 0.5:
+            return [("lesion not captured", f"tumour/cyst not captured, different intensity (recall {recall:.0%})")]
+        return [("under-segmented", f"under-segmented (recall {recall:.0%})")]
+    return [("boundary disagreement", f"boundary disagreement (precision {precision:.0%}, recall {recall:.0%})")]

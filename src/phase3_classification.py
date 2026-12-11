@@ -8,7 +8,7 @@ Phase 3 covers:
          4 grey-level statistical moments                    -> grey_level_statistics
        texture and grey levels come from the NORMALISED image, not the Phase 1 output
        (anisotropic diffusion flattens the kidney's inner texture)  -> image_features
-    2. the group CSV: one row per image, Kidney and Tumor labels, plus all-zero rows
+    2. the feature table (CSV): one row per image, Kidney and Tumor labels, plus all-zero rows
        (images without a kidney)                                    -> image_row, all_zero_rows
     3. feature ranking on the Tumor label, |Cohen's d|              -> rank_features_by_cohens_d
     4. k-NN per label: standardise -> k tuned by 5-fold CV grouped by patient
@@ -17,7 +17,7 @@ Phase 3 covers:
        confusion matrix, accuracy, sensitivity, specificity, F1     -> metrics.py
 
 The two labels:
-    Kidney - the lecturer's yes/no target: 1 for every real image (each slice was chosen
+    Kidney - the main yes/no target: 1 for every real image (each slice was chosen
              to contain kidney), 0 for the all-zero rows. It is TRIVIALLY separated: an
              all-zero row has every feature 0, so after standardising it sits far from
              every real image, and a k-NN separates them perfectly. The only real images
@@ -51,8 +51,8 @@ GLCM_FEATURES = ["glcm_contrast", "glcm_correlation", "glcm_energy", "glcm_homog
 GREY_LEVEL_FEATURES = ["grey_mean", "grey_variance", "grey_skewness", "grey_kurtosis"]
 FEATURE_COLUMNS = SHAPE_FEATURES + GLCM_FEATURES + GREY_LEVEL_FEATURES
 
-# The lecture's name for each feature (Representation and Description), for tables and the report.
-LECTURER_TERMS = {
+# The standard descriptor name of each feature (Gonzalez & Woods, Ch. 12), for tables and the report.
+DESCRIPTOR_NAMES = {
     "area_mm2": "Area",
     "perimeter_mm": "Perimeter (length of boundary)",
     "compactness": "Compactness (perimeter^2 / area)",
@@ -109,7 +109,7 @@ def basic_rectangle_extent(piece_mask: np.ndarray) -> float:
 
 
 def shape_features(mask: np.ndarray, pixel_spacing: tuple[float, float]) -> dict:
-    """Ten shape descriptors of the kidney mask (the lecture's regional and boundary descriptors).
+    """Ten shape descriptors of the kidney mask (standard region and boundary descriptors).
 
     A slice usually shows two kidneys. Sizes are added up (area, perimeter); shape
     descriptors are computed for each kidney and averaged, weighted by area, so a tiny
@@ -192,7 +192,7 @@ def glcm_features_inside_mask(normalised_image: np.ndarray, mask: np.ndarray,
     How "inside the mask only" works: mask pixels get grey levels 1..levels, every
     outside pixel gets 0; the matrix is built with levels + 1 grey levels and then row 0
     and column 0 are deleted, so no pair involving an outside pixel is counted.
-    (scikit-image's own "energy" is the square root of this sum; the lecture's
+    (scikit-image's own "energy" is the square root of this sum; the textbook's
     uniformity = sum p^2 is its "ASM".)
 
     Inputs:
@@ -284,7 +284,7 @@ def image_features(normalised_image: np.ndarray, mask: np.ndarray, pixel_spacing
 
 
 # =============================================================================
-# 2. Rows of the group CSV
+# 2. Rows of the feature table
 # =============================================================================
 def image_row(slice_data: dict, features: dict, split: str) -> dict:
     """One CSV row for a real image: identity, cross-validation group, 19 features, labels.
@@ -338,7 +338,7 @@ def rank_features_by_cohens_d(table: pd.DataFrame, label: str) -> pd.DataFrame:
         table: TRAINING rows (with FEATURE_COLUMNS and the label column).
         label: "Kidney" or "Tumor".
     Outputs:
-        DataFrame sorted by |d|: feature, lecturer's term, mean per class, d, |d|.
+        DataFrame sorted by |d|: feature, descriptor name, mean per class, d, |d|.
     Reference:
         Cohen, J. (1988). Statistical power analysis for the behavioral sciences
         (2nd ed.). Lawrence Erlbaum.
@@ -350,7 +350,7 @@ def rank_features_by_cohens_d(table: pd.DataFrame, label: str) -> pd.DataFrame:
         variance1, variance0 = positives[feature].var(ddof=1), negatives[feature].var(ddof=1)
         pooled_std = np.sqrt(((n1 - 1) * variance1 + (n0 - 1) * variance0) / (n1 + n0 - 2))
         d = (positives[feature].mean() - negatives[feature].mean()) / pooled_std if pooled_std > 0 else 0.0
-        rows.append({"feature": feature, "lecturer_term": LECTURER_TERMS[feature],
+        rows.append({"feature": feature, "descriptor_name": DESCRIPTOR_NAMES[feature],
                      f"mean_{label}_1": positives[feature].mean(), f"mean_{label}_0": negatives[feature].mean(),
                      "cohens_d": d, "abs_cohens_d": abs(d)})
     ranking = pd.DataFrame(rows).sort_values("abs_cohens_d", ascending=False).reset_index(drop=True)

@@ -1,4 +1,4 @@
-rank,feature,lecturer_term,mean_Tumor_1,mean_Tumor_0,cohens_d,abs_cohens_d
+rank,feature,descriptor_name,mean_Tumor_1,mean_Tumor_0,cohens_d,abs_cohens_d
 1,extent,Basic rectangle (area / basic rectangle area),0.7234,0.7375,-0.4914,0.4914
 2,grey_kurtosis,Statistical moments: kurtosis (4th moment),1.0647,0.3873,0.4818,0.4818
 3,solidity,Solidity (area / convex hull area),0.9619,0.9688,-0.4657,0.4657

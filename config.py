@@ -298,7 +298,7 @@ SEGMENTATION_ZONES_FILE = MODELS_DIR / "kidney_zones.json"   # zones learned fro
 # Which algorithm the final pipeline uses: the one with the higher training mean Dice.
 # CHOSEN: Canny - training mean Dice 0.808 (median 0.914) vs global thresholding 0.579 (0.663).
 FINAL_SEGMENTATION_ALGORITHM = "canny"
-# Training mean Dice the final algorithm must reach (the group's quality gate).
+# Training mean Dice the final algorithm must reach (the project's quality gate).
 MIN_TRAINING_MEAN_DICE = 0.75
 
 # =============================================================================
@@ -320,12 +320,12 @@ GLCM_DISTANCES = [1]
 GLCM_ANGLES_DEGREES = [0, 45, 90, 135]
 
 # All-zero rows: images without a kidney, represented by all-zero features with both
-# labels 0 (the group's CSV layout). Some go to the test set so that it contains
+# labels 0 (the feature table's layout). Some go to the test set so that it contains
 # negatives and specificity can be calculated for the Kidney label.
 N_ALL_ZERO_ROWS_TRAIN = 15
 N_ALL_ZERO_ROWS_TEST = 5
 
-# The two yes/no labels a k-NN is trained for. "Kidney" is the lecturer's target;
+# The two yes/no labels a k-NN is trained for. "Kidney" is the main target;
 # "Tumor" = 1 if the slice contains tumour (KiTS23 label 2).
 LABELS = ["Kidney", "Tumor"]
 # Whether the Tumor model also learns from the all-zero rows. False: those rows have no
@@ -355,9 +355,14 @@ CV_SCORING = "f1"
 #           majority "no tumour" class win almost every vote (F1 0.07-0.17, then 0).
 KNN_K_FOR_LABEL = {"Kidney": 3, "Tumor": 1}
 
-# Saved models (scaler + k-NN together) and the group CSV.
+# Saved models (scaler + k-NN together) and the feature table.
 KNN_MODEL_FILES = {"Kidney": MODELS_DIR / "knn_kidney.joblib", "Tumor": MODELS_DIR / "knn_tumor.joblib"}
 FEATURE_TABLE_CSV = TABLES_DIR / "step4_features.csv"
+
+# Pixel spacing (row_mm, col_mm) assumed when the input carries none (a PNG): the median
+# of the training slices (0.81 mm; range 0.66-0.86). Only the size features (mm, mm^2)
+# depend on it; the segmentation itself works in pixels and does not.
+DEFAULT_PIXEL_SPACING_MM = (0.81, 0.81)
 
 # =============================================================================
 # 6. FIGURES

@@ -7,20 +7,22 @@ so what you see here is exactly what the pipeline produces.
 Run from the project folder:
     .venv/bin/python demo_app.py                          (then use the buttons)
     .venv/bin/python demo_app.py sample_test_images       (open a folder straight away)
-    .venv/bin/python demo_app.py path/to/slice.npz        (open one slice)
+    .venv/bin/python demo_app.py path/to/slice.npz        (open one slice; a .png works too)
 (Windows: .venv\\Scripts\\python demo_app.py)
 
-Shows:
-    - original slice (soft-tissue window), enhanced slice (Phase 1 output), predicted
-      mask, and overlay (red = predicted, green = ground truth)
-    - Dice and IoU for the slice, P(kidney) for each region found
-    - the classifier's test metrics (accuracy, sensitivity, specificity, F1)
+Opens .npz slices, or the normalised PNGs in sample_test_images/ (the ground truth is then
+read from the matching *_mask.png). Shows:
+    - the normalised slice, the Phase 1 output (anisotropic diffusion), the predicted mask,
+      and the overlay (thin outlines: red = predicted, green = ground truth)
+    - Dice and IoU for the slice, and the k-NN's Kidney and Tumor predictions
+    - the classifiers' test scores (accuracy, sensitivity, specificity, F1)
 
 Needs Tkinter (part of the standard Python installer on Windows and python.org macOS;
 Homebrew Python: brew install python-tk@3.14; Ubuntu: sudo apt install python3-tk).
 """
 
 import argparse
+import re
 import time
 import tkinter as tk
 from pathlib import Path
@@ -35,8 +37,10 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 
 import config  # noqa: E402
-from src import metrics, phase1_enhancement  # noqa: E402
-from src.pipeline import plot_contour_overlay, segment_kidney_with_details  # noqa: E402
+from src import metrics  # noqa: E402
+from src.pipeline import plot_contour_overlay, read_image, segment_kidney_with_details  # noqa: E402
+
+YES_NO = {1: "yes", 0: "no"}
 
 
 def default_folder() -> Path:
@@ -47,30 +51,52 @@ def default_folder() -> Path:
     return Path.cwd()
 
 
+def slices_in_folder(folder: Path) -> list[Path]:
+    """The slices of a folder: its .npz files, or if there are none, its PNGs (not the *_mask.png files)."""
+    npz_files = sorted(folder.glob("*.npz"))
+    if npz_files:
+        return npz_files
+    return sorted(path for path in folder.glob("*.png") if not path.stem.endswith("_mask"))
+
+
 def read_slice_file(path: Path) -> dict:
-    """Read one .npz slice. The ground truth is optional, so slices without it can be segmented too.
+    """Read one slice (.npz or normalised .png). The ground truth is optional.
 
     Outputs:
-        {"hu": float32 HU array, "ground_truth": bool mask or None, "case_id", "slice_index"}
+        {"image": 2D array for the pipeline, "ground_truth": bool mask or None,
+         "has_tumour": True/False or None (unknown), "pixel_spacing": (row_mm, col_mm) or None,
+         "case_id", "slice_index" (None if unknown)}
     """
-    with np.load(path) as data:
-        return {
-            "hu": data["hu"].astype(np.float32),
-            "ground_truth": data["kidney_mask"].astype(bool) if "kidney_mask" in data.files else None,
-            "case_id": int(data["case_id"]) if "case_id" in data.files else None,
-            "slice_index": int(data["slice_index"]) if "slice_index" in data.files else None,
-        }
+    if path.suffix.lower() == ".npz":
+        with np.load(path) as data:
+            return {
+                "image": data["hu"].astype(np.float32),
+                "ground_truth": data["kidney_mask"].astype(bool) if "kidney_mask" in data.files else None,
+                "has_tumour": bool((data["label_map"] == config.TUMOUR_LABEL).any()) if "label_map" in data.files else None,
+                "pixel_spacing": tuple(float(v) for v in data["pixel_spacing"]) if "pixel_spacing" in data.files else None,
+                "case_id": int(data["case_id"]) if "case_id" in data.files else None,
+                "slice_index": int(data["slice_index"]) if "slice_index" in data.files else None,
+            }
+    # A PNG: the ground truth, if any, is the matching *_mask.png next to it.
+    mask_path = path.with_name(path.stem + "_mask.png")
+    numbers = re.match(r"case_(\d+)_slice_(\d+)", path.stem)
+    return {
+        "image": read_image(path),
+        "ground_truth": read_image(mask_path) > 127 if mask_path.exists() else None,
+        "has_tumour": None,
+        "pixel_spacing": None,
+        "case_id": int(numbers.group(1)) if numbers else None,
+        "slice_index": int(numbers.group(2)) if numbers else None,
+    }
 
 
-def load_classifier_test_metrics() -> dict | None:
-    """The k-NN's scores on the test candidates, read from results/tables (None if not computed yet)."""
-    table_path = config.TABLES_DIR / "step4_classifier_test_results.csv"
+def load_classifier_test_scores() -> pd.DataFrame | None:
+    """The k-NN test scores per label, from results/tables (None if step 4 has not been run)."""
+    table_path = config.TABLES_DIR / "step4_classification_results.csv"
     if not table_path.exists():
         return None
     table = pd.read_csv(table_path)
-    test_row = table[table["evaluated_on"] == "TEST"].iloc[0]
-    return {"n_candidates": int(test_row["n_candidates"]), "accuracy": test_row["accuracy"],
-            "sensitivity": test_row["recall"], "specificity": test_row["specificity"], "f1": test_row["f1"]}
+    return table[table["evaluation"] == "test"].set_index("label")
 
 
 class KidneyDemoApp:
@@ -82,11 +108,11 @@ class KidneyDemoApp:
         self.root.title("Kidney segmentation - demo (KiTS23)")
         self.slice_paths: list[Path] = []
         self.current_index = 0
-        self.classifier_metrics = load_classifier_test_metrics()
+        self.classifier_scores = load_classifier_test_scores()
         self.build_controls()
         self.build_views()
         self.build_info_panel()
-        self.show_message("Open a slice (.npz) or a folder of slices to start.")
+        self.show_message("Open a slice (.npz or .png) or a folder of slices to start.")
 
     # ---- window layout -------------------------------------------------------
     def build_controls(self) -> None:
@@ -123,23 +149,23 @@ class KidneyDemoApp:
 
     # ---- opening files -------------------------------------------------------
     def open_slice(self) -> None:
-        """Ask for one .npz file and show it."""
+        """Ask for one .npz or .png file and show it."""
         path = filedialog.askopenfilename(title="Open a slice", initialdir=default_folder(),
-                                          filetypes=[("CT slice", "*.npz")])
+                                          filetypes=[("CT slice", "*.npz *.png")])
         if path:
             self.show_files([Path(path)])
 
     def open_folder(self) -> None:
-        """Ask for a folder and show the first .npz slice in it (Previous/Next move through the rest)."""
+        """Ask for a folder and show its first slice (Previous/Next move through the rest)."""
         folder = filedialog.askdirectory(title="Open a folder of slices", initialdir=default_folder())
         if folder:
             self.open_path(Path(folder))
 
     def open_path(self, path: Path) -> None:
         """Open a file or a folder given on the command line or by a dialog."""
-        paths = sorted(path.glob("*.npz")) if path.is_dir() else [path]
+        paths = slices_in_folder(path) if path.is_dir() else [path]
         if not paths:
-            messagebox.showwarning("No slices", f"No .npz slices found in {path}")
+            messagebox.showwarning("No slices", f"No .npz or .png slices found in {path}")
             return
         self.show_files(paths)
 
@@ -174,45 +200,38 @@ class KidneyDemoApp:
         try:
             slice_data = read_slice_file(path)
             start = time.perf_counter()
-            details = segment_kidney_with_details(slice_data["hu"])
+            details = segment_kidney_with_details(slice_data["image"], slice_data["pixel_spacing"])
             runtime = time.perf_counter() - start
-            enhanced = phase1_enhancement.enhance_slice(slice_data["hu"])
         except Exception as error:  # show the problem instead of closing the app
             messagebox.showerror("Could not process the slice", str(error))
             return
         finally:
             self.root.configure(cursor="")
-        self.draw_views(slice_data, enhanced, details)
+        self.draw_views(slice_data, details)
         self.show_message(self.results_text(path, slice_data, details, runtime))
 
-    def draw_views(self, slice_data: dict, enhanced: np.ndarray, details: dict) -> None:
-        """Original, enhanced, predicted mask and overlay."""
-        windowed = phase1_enhancement.apply_hu_window(slice_data["hu"])
-        low = config.HU_WINDOW_LEVEL - config.HU_WINDOW_WIDTH / 2
+    def draw_views(self, slice_data: dict, details: dict) -> None:
+        """Normalised slice, Phase 1 output, predicted mask and overlay."""
         for axis in self.axes.ravel():
             axis.clear()
             axis.axis("off")
-
-        self.axes[0, 0].imshow(windowed, cmap="gray")
-        self.axes[0, 0].set_title(f"Original slice (window [{low:g}, {low + config.HU_WINDOW_WIDTH:g}] HU)", fontsize=10)
-        self.axes[0, 1].imshow(enhanced, cmap="gray")
-        self.axes[0, 1].set_title(f"Enhanced (Phase 1, {config.SEGMENTATION_CONTRAST})", fontsize=10)
-
+        self.axes[0, 0].imshow(details["normalised"], cmap="gray", vmin=0, vmax=255)
+        self.axes[0, 0].set_title("Slice (contrast stretched to 0-255)", fontsize=10)
+        self.axes[0, 1].imshow(details["enhanced"], cmap="gray", vmin=0, vmax=255)
+        self.axes[0, 1].set_title("Phase 1 output (anisotropic diffusion)", fontsize=10)
         self.axes[1, 0].imshow(details["mask"], cmap="gray")
-        for region in details["regions"]:
-            rows, cols = np.nonzero(region["mask"])
-            self.axes[1, 0].text(cols.mean(), rows.min() - 10, f"P={region['p_kidney']:.2f}", color="cyan",
-                                 ha="center", fontsize=9, fontweight="bold")
-        self.axes[1, 0].set_title("Predicted mask (P = k-NN P(kidney))", fontsize=10)
-
-        plot_contour_overlay(self.axes[1, 1], windowed, details["mask"], slice_data["ground_truth"],
+        self.axes[1, 0].set_title("Predicted kidney mask (Canny edges)", fontsize=10)
+        plot_contour_overlay(self.axes[1, 1], details["normalised"], details["mask"], slice_data["ground_truth"],
                              "Overlay: red = predicted, green = ground truth")
+        self.axes[1, 1].title.set_fontsize(10)
         self.figure.tight_layout()
         self.canvas.draw()
 
     def results_text(self, path: Path, slice_data: dict, details: dict, runtime: float) -> str:
         """The numbers for the right-hand panel."""
-        lines = [f"Case {slice_data['case_id']}, slice {slice_data['slice_index']}", ""]
+        name = (f"Case {slice_data['case_id']}, slice {slice_data['slice_index']}"
+                if slice_data["case_id"] is not None else path.name)
+        lines = [name, ""]
         truth = slice_data["ground_truth"]
         if truth is not None:
             lines += ["Segmentation (this slice)",
@@ -221,27 +240,27 @@ class KidneyDemoApp:
                       f"  Area   predicted {int(details['mask'].sum())} px",
                       f"         truth     {int(truth.sum())} px", ""]
         else:
-            lines += ["(no ground truth in this file:", " Dice and IoU not available)", ""]
+            lines += ["(no ground truth for this file:", " Dice and IoU not available)", ""]
 
-        lines.append("Regions found (k-NN check)")
-        if not details["regions"]:
-            lines.append("  none")
-        for region in details["regions"]:
-            verdict = "kidney" if region["p_kidney"] >= 0.5 else "NOT kidney?"
-            lines.append(f"  {region['side']:5s} {region['area_px']:5d} px  P={region['p_kidney']:.2f}  {verdict}")
-        method = "k-NN" if config.USE_CLASSIFIER_IN_PIPELINE else "rule filter"
-        lines += ["", f"Pipeline: {config.FINAL_SEGMENTATION_STRATEGY.replace('_', ' ')}",
-                  f"          + {method}, k-NN check", f"Time:     {runtime:.2f} s", ""]
-
-        if self.classifier_metrics:
-            m = self.classifier_metrics
-            lines += [f"Classifier on {m['n_candidates']} test candidates",
-                      f"  Accuracy     {m['accuracy']:.3f}",
-                      f"  Sensitivity  {m['sensitivity']:.3f} (recall)",
-                      f"  Specificity  {m['specificity']:.3f}",
-                      f"  F1           {m['f1']:.3f}"]
+        predictions = details["predictions"]
+        lines.append("Classification (k-NN, this slice)")
+        if predictions:
+            lines.append(f"  Kidney  {YES_NO[predictions['Kidney']]}")
+            tumour_truth = slice_data["has_tumour"]
+            truth_text = "" if tumour_truth is None else f"   (truth: {YES_NO[int(tumour_truth)]})"
+            lines.append(f"  Tumor   {YES_NO[predictions['Tumor']]}{truth_text}")
         else:
-            lines.append("(classifier metrics not found:\n run scripts/step4_train_classifier.py)")
+            lines.append("  (models not found: run scripts/step4_train_classifier.py)")
+        if slice_data["pixel_spacing"] is None:
+            lines.append(f"  (PNG: typical pixel size {config.DEFAULT_PIXEL_SPACING_MM[0]} mm used)")
+        lines += ["", "Pipeline: contrast stretching", "  -> anisotropic diffusion -> Canny",
+                  "  -> my morphology -> rule filter", "  -> 19 features -> k-NN", f"Time:     {runtime:.2f} s", ""]
+
+        if self.classifier_scores is not None:
+            lines.append("k-NN on the test set")
+            lines.append("          acc   sens  spec  F1")
+            for label, row in self.classifier_scores.iterrows():
+                lines.append(f"  {label:7s} {row['accuracy']:.2f}  {row['recall']:.2f}  {row['specificity']:.2f}  {row['f1']:.2f}")
         return "\n".join(lines)
 
 
@@ -264,7 +283,7 @@ def save_window_screenshot(root: tk.Tk, output_path: Path) -> None:
 def main() -> None:
     """Start the app; optionally open a slice/folder and save a screenshot, then close."""
     parser = argparse.ArgumentParser(description="Kidney segmentation demo app")
-    parser.add_argument("path", nargs="?", help="a .npz slice or a folder of slices to open")
+    parser.add_argument("path", nargs="?", help="a .npz or .png slice, or a folder of slices, to open")
     parser.add_argument("--index", type=int, default=0, help="which slice of the folder to show first (0 = first)")
     parser.add_argument("--screenshot", help="save a screenshot of the window to this file, then close")
     arguments = parser.parse_args()
@@ -273,7 +292,7 @@ def main() -> None:
     app = KidneyDemoApp(root)
     if arguments.path:
         path = Path(arguments.path)
-        paths = sorted(path.glob("*.npz")) if path.is_dir() else [path]
+        paths = slices_in_folder(path) if path.is_dir() else [path]
         app.show_files(paths, min(arguments.index, len(paths) - 1))
     if arguments.screenshot:
         # Wait for the window to be drawn on screen, then capture it and close.

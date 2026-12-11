@@ -206,53 +206,11 @@ def number(value):
 # 2. Evaluation with config.py (training)
 # =============================================================================
 def explain_failure(slice_data: dict, result: dict, algorithm: str) -> str:
-    """One-line, rule-based reason why a prediction disagrees with the ground truth.
-
-    Checks, in order: nothing kept; each side's kidney missed (and why); a blob kept
-    on a side with no kidney; leakage (low precision); under-segmentation (low recall,
-    flagging tumour or cyst when most missed pixels are lesion); otherwise boundary error.
-    """
-    predicted, truth = result["final"], slice_data["ground_truth"]
-    geometry = slice_data["geometry"]
-    truth_by_side = seg.ground_truth_kidney_per_side(truth, geometry)
-    on_patient_right = np.indices(truth.shape)[1] < geometry["midline_col"]
-
-    if not predicted.any():
-        return "nothing kept: no candidate inside the learned position/size zone"
-
-    reasons = []
-    for side, side_zone in zip(seg.SIDES, [on_patient_right, ~on_patient_right]):
-        name = SIDE_NAMES[side]
-        predicted_side, truth_side = predicted & side_zone, truth_by_side[side]
-        if truth_side is None:
-            if predicted_side.sum() >= config.MIN_OBJECT_AREA_PX:
-                reasons.append(f"false {name} kidney (no kidney on this side)")
-            continue
-        if (predicted_side & truth_side).sum() / truth_side.sum() >= 0.1:
-            continue
-        in_candidates = (result["candidates"] & truth_side).sum() / truth_side.sum()
-        if algorithm == "global_threshold" and (result["steps"]["1 global threshold (bright side)"] & truth_side).sum() \
-                / truth_side.sum() < 0.5:
-            reasons.append(f"missed {name} kidney: mostly below the threshold")
-        elif in_candidates < 0.5:
-            reasons.append(f"missed {name} kidney: " + ("outline not closed / filled" if algorithm == "canny"
-                                                        else "removed by the opening"))
-        elif predicted_side.any():
-            reasons.append(f"missed {name} kidney: another blob in the zone was picked")
-        else:
-            reasons.append(f"missed {name} kidney: merged with a neighbour, outside the size/position zone")
-    if reasons:
-        return "; ".join(reasons)
-
-    scores = score_masks(predicted, truth)
-    if scores["precision"] < 0.75:
-        return f"leaked into neighbouring tissue (precision {scores['precision']:.0%})"
-    if scores["recall"] < 0.75:
-        missed_labels = slice_data["label_map"][truth & ~predicted]
-        if np.isin(missed_labels, (config.TUMOUR_LABEL, config.CYST_LABEL)).mean() > 0.5:
-            return f"tumour/cyst not captured, different intensity (recall {scores['recall']:.0%})"
-        return f"under-segmented (recall {scores['recall']:.0%})"
-    return f"boundary disagreement (precision {scores['precision']:.0%}, recall {scores['recall']:.0%})"
+    """One-line, rule-based reason why a prediction disagrees with the ground truth
+    (seg.explain_segmentation_failure; evaluation only)."""
+    reasons = seg.explain_segmentation_failure(result, slice_data["ground_truth"], slice_data["label_map"],
+                                               slice_data["geometry"], algorithm)
+    return "; ".join(text for _, text in reasons)
 
 
 def evaluate_with_config(slices: list[dict], zones: dict) -> tuple[pd.DataFrame, dict]:

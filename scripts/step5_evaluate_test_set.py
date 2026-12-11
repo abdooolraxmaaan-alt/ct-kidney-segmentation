@@ -1,42 +1,47 @@
 """
 Step 5 - final evaluation of the finished pipeline. Uses config.py and models/ only:
-NO setting is changed or chosen here.
+NO setting is changed or chosen here. This is where the test set's segmentation is scored.
 
 Run from the project folder:  .venv/bin/python scripts/step5_evaluate_test_set.py
-(needs models/ from steps 3 and 4, and results/tables/step4_candidate_predictions.csv)
 
-What it does:
-    1. runs the final pipeline end to end on the 24 TEST slices
-       (raw HU -> Phase 1 -> region growing + rule filter -> k-NN check with P(kidney)),
-       timing each slice
-    2. one consolidated table of every phase's metrics, train vs test
-       (Phase 1 PSNR/CNR, Phase 2 Dice/IoU for both strategies, Phase 3 classifier scores;
-       training classifier scores are nested out-of-fold)
-    3. per-patient and per-slice tables (predicted vs ground-truth areas)
-    4. figures: pipeline block diagram, best/median/worst test slices, Dice per patient
-    5. results/failure_analysis.md: every test slice with Dice < 0.85 grouped by cause,
-       with an example figure and a realistic fix for each cause
-    6. exports the 24 test slices to sample_test_images/ (.npz + PNG preview + README)
+    1. both segmentation algorithms (A global thresholding, B Canny = final) on every
+       training and test slice: Dice, IoU, precision, recall, and a rule-based reason
+       for every slice below config.FAILURE_DICE_THRESHOLD; the final pipeline
+       (src.pipeline.segment_kidney_with_details) is also timed on the test slices
+    2. tables: per slice, per patient, mean / median / std per algorithm and split, and
+       one summary of every phase (Phase 1 from step 2, Phase 3 from step 4)
+    3. figures: pipeline block diagram, best / median / worst test slices, Dice per
+       patient, one figure per failure cause, and the two hardest patients (12 and 37)
+    4. results/failure_analysis.md
+    5. sample_test_images/: the 24 test slices as .npz, plus a PNG of the normalised
+       image and a PNG of the ground-truth mask for each, and a README
+
+Without data/ (a fresh copy of the repository) the training slices are missing: the
+test slices are read from sample_test_images/ and only test rows are produced.
 
 Outputs:
+    results/tables/final_segmentation_per_slice.csv
+    results/tables/final_segmentation_per_patient.csv
+    results/tables/final_segmentation_summary.csv
     results/tables/final_results_summary.csv
-    results/tables/final_results_per_patient.csv
-    results/tables/final_results_per_slice.csv
     results/figures/final_pipeline_block_diagram.png
     results/figures/final_test_results_panel.png
     results/figures/final_dice_per_patient.png
-    results/figures/failure_<cause>.png
+    results/figures/failure_<cause>.png, failure_case_12.png, failure_case_37.png
     results/failure_analysis.md
     sample_test_images/
 """
 
+import os
 import shutil
 import sys
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import cv2  # noqa: E402
 import matplotlib  # noqa: E402
 
 matplotlib.use("Agg")  # save figures to file without opening windows
@@ -51,42 +56,78 @@ from src import phase1_enhancement as enh  # noqa: E402
 from src import phase2_segmentation as seg  # noqa: E402
 from src.pipeline import plot_contour_overlay, segment_kidney_with_details  # noqa: E402
 
-FINAL = config.FINAL_SEGMENTATION_STRATEGY
-SIDE_NAMES = {"patient_right": "right", "patient_left": "left"}
+ALGORITHMS = ["canny", "global_threshold"]  # the final algorithm first
+FINAL = config.FINAL_SEGMENTATION_ALGORITHM
+ALGORITHM_NAMES = {"global_threshold": "A: global thresholding", "canny": "B: Canny edges (final)"}
 
-# Failure causes, in the order they are checked, with an explanation and a realistic fix.
+# Failure causes of the final algorithm (categories of seg.explain_segmentation_failure):
+# what happens, and a realistic fix. Written after looking at the failure figures.
 FAILURE_CAUSES = {
-    "sliver kidney": (
-        "The ground-truth kidney on one side is only a thin tip (top or bottom pole, under "
-        f"{config.FAILURE_SLIVER_AREA_PX} pixels). It is either missed or a few pixels of boundary error "
-        "dominate the Dice, because Dice is very sensitive on tiny objects.",
-        "Use 3D context: segment the neighbouring slices first and carry the kidney position into the pole "
-        "slices; report pole slices separately, or use a size-aware metric (e.g. boundary distance) for them."),
-    "seed outside the kidney": (
-        "The learned seed position (spine centroid + average offset) fell outside this kidney, so the region "
-        "grew in another organ or nothing kidney-like was found nearby. Kidney position varies with slice level "
-        "and between patients, but one average offset is used for every slice.",
-        "Learn seed offsets as a function of slice level (upper pole / hilum / lower pole), or place several "
-        "candidate seeds per side and let the k-NN pick the region that looks most like kidney."),
-    "tumour not captured": (
-        "Most of the missed kidney is tumour (KiTS label 2). The tumour's density differs from the enhancing "
-        "cortex the seed sits on, so region growing stops at the tumour edge.",
-        "Grow from a second seed inside the darker part enclosed by the kidney, or merge this mask with the "
-        "output of a dedicated tumour segmentation so the whole-kidney outline includes the tumour."),
+    "nothing kept": (
+        "No candidate region inside the learned kidney zone had a kidney-like size, so the slice gets an "
+        "empty mask. This happens at the kidney's top or bottom, where a small kidney is pressed against "
+        "the liver or spleen with no visible edge between them.",
+        "Use the neighbouring slices (3D): carry the kidney's position from the slices above and below, "
+        "and look for a weaker edge only there."),
+    "outline not closed": (
+        "Canny found only parts of the kidney's outline. The gaps were wider than the closing disk "
+        f"(radius {config.CANNY_PIECE_CLOSING_RADIUS}) can bridge, so the kidney was never filled in as a "
+        "region. Typical for a kidney with a large tumour or cyst: its outline bulges, it is much larger than "
+        "the usual kidney, and parts of its border with fat or bowel are faint.",
+        "Fill the convex hull of the edge pieces inside the kidney zone when no closed region is found, or "
+        "use 3D context; a dedicated lesion segmentation would capture large tumours directly."),
+    "merged with a neighbour": (
+        "The kidney's filled region joined a touching organ (liver, spleen, bowel or psoas muscle) through a "
+        "gap in the edges. The joined blob is too big or off-centre for the learned zone, so it is rejected.",
+        "Split blobs that are too large at their narrowest neck (a larger opening only for those blobs), "
+        "then apply the zone rule to the pieces."),
+    "wrong blob picked": (
+        "The kidney was a candidate, but the rule filter kept a different blob on that side - a bowel loop "
+        "or vessel that is larger or nearer the usual kidney position.",
+        "Choose between the candidates with grey-level and texture evidence as well as position and size "
+        "(for example the per-image features of each candidate)."),
+    "false kidney": (
+        "A blob was kept on a side that has no kidney on this slice (the two kidneys start and end at "
+        "different levels).",
+        "Use 3D context, or require stronger kidney evidence (size, brightness) before accepting a blob."),
     "leak": (
-        "The region grew beyond the kidney, usually along the renal vessels toward the spine or into touching "
-        "bowel of similar brightness after equalisation. Either the leaked region is kept (precision below 75%), "
-        "or it grew so large that the rule filter rejected it as not kidney-shaped and that side ends up empty "
-        "(yellow = grown region in the figure). Kidneys with a large tumour are most at risk: their mixed "
-        "density lets the running mean drift.",
-        "Stop growth at strong edges (a gradient barrier) as well as on intensity, use a smaller tolerance once "
-        "the region reaches the hilum, or open with a larger kidney-shaped structuring element."),
+        "The kidney region includes neighbouring tissue (precision below 75%): a gap in the outline let the "
+        "filled region spread into an adjacent structure, or the closing joined them.",
+        "A smaller closing disk for large edge pieces, or cut the region at strong edges inside it."),
+    "lesion not captured": (
+        "Most of the missed kidney is tumour or cyst. Its intensity differs from the kidney, so Canny finds an "
+        "edge between them and only the healthy part is filled.",
+        "Merge the regions enclosed by the kidney's outer outline, or add a tumour/cyst segmentation and "
+        "join its mask to the kidney's."),
+    "under-segmented": (
+        "Both kidneys were found, but less than 75% of the ground truth is covered: the outline was "
+        "placed inside the true boundary.",
+        "Grow the final mask outwards to the strongest edge nearby."),
     "boundary disagreement": (
-        "Both kidneys were found, but the outline differs from the expert's: the ground truth leaves the renal "
-        "sinus fat out at the hilum while our hole filling includes it, and the blurred partial-volume edge is "
-        "split differently.",
-        "Do not fill the hilum notch (fill only fully enclosed holes away from the medial edge), and refine the "
-        "final boundary on the un-equalised image."),
+        "Both kidneys were found; the outline differs from the expert's mostly at the hilum (where the "
+        "vessels enter) and along blurred edges.",
+        "Do not fill the hilum notch, and refine the final boundary on the normalised (not diffused) image."),
+}
+
+# Notes on the two hardest patients, written after looking at their figures.
+CASE_NOTES = {
+    12: ("Training patient with a large tumour in the left kidney (slices 18-32; on slice 23 about 9,700 "
+         "tumour pixels, roughly 8 cm across). The tumour bulges into the fat and bowel around it and its border "
+         "is faint in places, so Canny finds only scattered pieces of the left kidney's outline. The gaps are far "
+         "wider than the closing disk can bridge, so the tumour-bearing kidney is never filled in (slices 18-32, "
+         "'outline not closed'). The right kidney, without tumour, is found on slices 18-27. Slice 14 is the top "
+         "of the right kidney, pressed against the liver with no visible edge between them, so nothing is kept. "
+         "On slices 32 and 36 a bowel region is kept on the right side, where the kidney is only a small tip "
+         "(slice 32) or absent (slice 36)."),
+    37: ("Test patient with a very large tumour in the left kidney (slices 33-49; on slice 44 about 7,700 "
+         "tumour pixels, roughly 9 cm across) and small cysts. From slice 38 down the tumour replaces most of the "
+         "left kidney - on slices 44 and 49 the ground-truth 'kidney' is almost entirely tumour. The tumour's "
+         "border with the surrounding tissue is faint, Canny finds only parts of it, and the left kidney is "
+         "never filled in (slices 33-44, 'outline not closed'). On slice 49 only the tumour is left of the left "
+         "kidney; it is missed and a small region is kept on the right, where there is no kidney. The right "
+         "kidney is found on slices 33-44 but missed at its top (slices 22 and 27). This is the same failure as "
+         "case 12 in training: the method looks for a kidney-sized, closed outline, and a large tumour has "
+         "neither."),
 }
 
 
@@ -108,368 +149,389 @@ def save_figure(figure, name: str) -> None:
     print(f"    saved results/figures/{name}")
 
 
-def statistics(values, unit: str) -> dict:
-    """Mean, median and standard deviation of a list of numbers."""
-    values = np.asarray(values, dtype=float)
-    return {"mean": values.mean(), "median": np.median(values), "std": values.std(ddof=1) if len(values) > 1 else 0.0,
-            "n": len(values), "unit": unit}
+def file_name_for(cause: str) -> str:
+    """failure_<cause>.png with spaces and slashes replaced."""
+    return "failure_" + cause.replace(" ", "_").replace("/", "_") + ".png"
 
 
-def strategy_settings(strategy: str) -> dict:
-    """The settings config.py holds for one strategy."""
-    settings = {"opening_radius": config.OPENING_RADIUS_FOR_STRATEGY[strategy]}
-    if strategy == "multi_otsu":
-        settings.update(n_classes=config.MULTI_OTSU_CLASSES, n_kidney_classes=config.MULTI_OTSU_KIDNEY_CLASSES)
-    else:
-        settings.update(tolerance=config.REGION_GROW_TOLERANCE)
-    return settings
+def evaluate_slice(job: tuple[dict, dict]) -> dict:
+    """Phase 1 + both Phase 2 algorithms on one slice, scored against its ground truth (one worker's job)."""
+    slice_data, zones = job
+    truth = slice_data["ground_truth"]
+    normalised = enh.normalise_by_contrast_stretching(slice_data["hu"])
+    enhanced = enh.enhance_slice(slice_data["hu"])
+    body = seg.remove_background(normalised)
+    geometry = seg.body_geometry(body)
+
+    results, rows = {}, []
+    sides = seg.ground_truth_kidney_per_side(truth, geometry)
+    smallest_side = min((int(piece.sum()) for piece in sides.values() if piece is not None), default=0)
+    for algorithm in ALGORITHMS:
+        result = seg.segment_slice(enhanced, body, geometry, zones, algorithm)
+        predicted = result["final"]
+        dice = metrics.dice_coefficient(predicted, truth)
+        overlap = (predicted & truth).sum()
+        reasons = seg.explain_segmentation_failure(result, truth, slice_data["label_map"], geometry, algorithm) \
+            if dice < config.FAILURE_DICE_THRESHOLD else []
+        rows.append({
+            "split": slice_data["split"], "case_id": slice_data["case_id"], "slice_index": slice_data["slice_index"],
+            "algorithm": algorithm, "dice": dice, "iou": metrics.iou_score(predicted, truth),
+            "precision": overlap / predicted.sum() if predicted.any() else 0.0, "recall": overlap / truth.sum(),
+            "kidney_px": int(truth.sum()), "predicted_px": int(predicted.sum()),
+            "tumour_in_slice": bool((slice_data["label_map"] == config.TUMOUR_LABEL).any()),
+            "cyst_in_slice": bool((slice_data["label_map"] == config.CYST_LABEL).any()),
+            "sliver_kidney": 0 < smallest_side < config.FAILURE_SLIVER_AREA_PX,
+            "failure_cause": reasons[0][0] if reasons else "",
+            "reason": "; ".join(text for _, text in reasons),
+        })
+        # Keep only what the figures need (whole result dicts would be slow to send back).
+        results[algorithm] = {"final": predicted, "candidates": result["candidates"], "edges": result.get("edges")}
+    return {"slice": slice_data, "normalised": normalised, "enhanced": enhanced, "body": body,
+            "geometry": geometry, "results": results, "rows": rows}
 
 
-# =============================================================================
-# 1. Running the pipeline
-# =============================================================================
-def evaluate_slice(slice_data: dict) -> dict:
-    """Run the final pipeline (timed) plus the measurements every table needs, for one slice."""
-    hu, truth = slice_data["hu"], slice_data["ground_truth"]
+def time_final_pipeline(evaluations: list[dict]) -> pd.DataFrame:
+    """Run src.pipeline.segment_kidney_with_details (what other programs call) on each slice, timed.
 
-    start = time.perf_counter()
-    details = segment_kidney_with_details(hu)          # the exact function other programs call
-    runtime = time.perf_counter() - start
-
-    # The same steps again, to keep intermediate results (seeds, stages) for analysis and figures.
-    anatomy = seg.find_anatomy(hu)
-    windowed = enh.apply_hu_window(hu)
-    denoised = enh.anisotropic_diffusion_perona_malik(windowed)
-    homomorphic = enh.homomorphic_filter(denoised)
-    inputs = {s: enh.apply_contrast_step(homomorphic, config.CONTRAST_FOR_STRATEGY[s])
-              for s in ("multi_otsu", "region_growing")}
-    results = {s: seg.segment_slice(inputs[s], anatomy, details_priors(), s, config.CONTRAST_FOR_STRATEGY[s],
-                                    **strategy_settings(s)) for s in ("multi_otsu", "region_growing")}
-    if not np.array_equal(results[FINAL]["final"], details["mask"]):
-        raise RuntimeError("re-run of the final strategy does not match segment_kidney - check config")
-
-    ring = metrics.make_background_ring(truth, config.CNR_BACKGROUND_RING_PX)
-    stages = {"0 raw HU": hu, "1 window": windowed, "2 + diffusion": denoised, "3 + homomorphic": homomorphic,
-              f"4 + {config.SEGMENTATION_CONTRAST} (final input)": inputs[FINAL]}
-    phase1 = {name: {"cnr": metrics.cnr(image, truth, ring),
-                     # PSNR is measured against the windowed slice, so it is undefined for raw HU and
-                     # infinite for the windowed slice itself: left empty for both.
-                     "psnr": np.nan if name.startswith(("0", "1")) else metrics.psnr(windowed, image)}
-              for name, image in stages.items()}
-    return {"slice": slice_data, "details": details, "runtime": runtime, "anatomy": anatomy,
-            "windowed": windowed, "final_input": inputs[FINAL], "results": results, "phase1": phase1}
-
-
-_priors = {}
-
-
-def details_priors() -> dict:
-    """The learned Phase 2 priors (loaded once)."""
-    if not _priors:
-        _priors.update(seg.load_priors())
-    return _priors
-
-
-# =============================================================================
-# 2. Failure causes
-# =============================================================================
-def failure_cause(evaluation: dict) -> str:
-    """One primary cause for a slice's errors, checked in the order of FAILURE_CAUSES."""
-    slice_data, result = evaluation["slice"], evaluation["results"][FINAL]
-    predicted, truth = evaluation["details"]["mask"], slice_data["ground_truth"]
-    anatomy = evaluation["anatomy"]
-    truth_by_side = seg.ground_truth_kidney_per_side(truth, anatomy)
-    seeds = {s["side"]: s for s in result["seeds"]}
-
-    # Which side loses the most kidney pixels?
-    column_index = np.indices(truth.shape)[1]
-    spine_col = anatomy["spine"][1]
-    worst_side, worst_missed = None, 0
-    for side, zone in zip(seg.SIDES, [column_index < spine_col, column_index >= spine_col]):
-        missed = (truth & zone & ~predicted).sum() + (predicted & zone & ~truth).sum()
-        if missed > worst_missed:
-            worst_side, worst_missed = side, missed
-
-    piece = truth_by_side.get(worst_side)
-    if piece is not None and piece.sum() < config.FAILURE_SLIVER_AREA_PX:
-        return "sliver kidney"
-    if piece is not None and (predicted & piece).sum() < 0.1 * piece.sum():
-        seed = seeds.get(worst_side, {}).get("seed")
-        if seed is None or not piece[seed]:
-            return "seed outside the kidney"
-    overlap = (predicted & truth).sum()
-    precision = overlap / predicted.sum() if predicted.any() else 0.0
-    recall = overlap / truth.sum()
-    missed_pixels = truth & ~predicted
-    if recall < 0.75 and (slice_data["label_map"][missed_pixels] == config.TUMOUR_LABEL).mean() > 0.5:
-        return "tumour not captured"
-    if precision < 0.75 or (piece is not None and (predicted & piece).sum() < 0.1 * piece.sum()):
-        return "leak"
-    return "boundary disagreement"
-
-
-# =============================================================================
-# 3. Tables
-# =============================================================================
-def per_slice_table(evaluations: list[dict]) -> pd.DataFrame:
-    """One row per slice: Dice, IoU, areas, P(kidney) of each final region, runtime and cause."""
+    Also checks that it gives exactly the mask evaluated here, and records its Kidney and
+    Tumor predictions.
+    """
     rows = []
     for evaluation in evaluations:
-        slice_data, details = evaluation["slice"], evaluation["details"]
-        predicted, truth = details["mask"], slice_data["ground_truth"]
-        pixel_area_mm2 = slice_data["pixel_spacing"][0] * slice_data["pixel_spacing"][1]
-        dice = metrics.dice_coefficient(predicted, truth)
-        rows.append({
-            "case_id": slice_data["case_id"], "slice_index": slice_data["slice_index"], "split": slice_data["split"],
-            "dice": dice, "iou": metrics.iou_score(predicted, truth),
-            "dice_multi_otsu": metrics.dice_coefficient(evaluation["results"]["multi_otsu"]["final"], truth),
-            "predicted_area_px": int(predicted.sum()), "truth_area_px": int(truth.sum()),
-            "predicted_area_mm2": round(predicted.sum() * pixel_area_mm2, 1),
-            "truth_area_mm2": round(truth.sum() * pixel_area_mm2, 1),
-            "area_error_pct": 100 * (predicted.sum() - truth.sum()) / truth.sum(),
-            "n_regions": len(details["regions"]),
-            "regions_p_kidney": "; ".join(f"{r['side']} {r['p_kidney']:.2f}" for r in details["regions"]),
-            "tumour_in_slice": bool((slice_data["label_map"] == config.TUMOUR_LABEL).any()),
-            "runtime_s": evaluation["runtime"],
-            "failure_cause": failure_cause(evaluation) if dice < config.FAILURE_DICE_THRESHOLD else "",
-        })
-    return pd.DataFrame(rows)
-
-
-def classifier_scores(predictions: pd.DataFrame) -> dict:
-    """Accuracy, sensitivity, specificity and F1 of P(kidney) >= 0.5."""
-    return metrics.binary_classification_scores(predictions["label"], (predictions["p_kidney"] >= 0.5).astype(int))
-
-
-def summary_table(evaluations: dict, per_slice: dict, predictions: pd.DataFrame) -> pd.DataFrame:
-    """Every phase's metrics in one table, train vs test, with mean / median / std."""
-    rows = []
-    for split in evaluations:  # "train" and "test", or only "test" when data/ is missing
-        stage_names = list(evaluations[split][0]["phase1"].keys())
-        for stage in stage_names:
-            for metric in ("cnr", "psnr"):
-                values = [e["phase1"][stage][metric] for e in evaluations[split]]
-                if np.isnan(values).all():
-                    continue
-                rows.append({"phase": "1 enhancement", "metric": metric.upper(), "detail": stage, "split": split,
-                             **statistics(values, "slices")})
-        for strategy, column in (("region_growing", "dice"), ("multi_otsu", "dice_multi_otsu")):
-            label = "B region growing + rule filter (FINAL)" if strategy == FINAL else "A multi-Otsu + rule filter"
-            rows.append({"phase": "2 segmentation", "metric": "Dice", "detail": label, "split": split,
-                         **statistics(per_slice[split][column], "slices")})
-        rows.append({"phase": "2 segmentation", "metric": "IoU", "detail": "B region growing + rule filter (FINAL)",
-                     "split": split, **statistics(per_slice[split]["iou"], "slices")})
-        multi_otsu_iou = [metrics.iou_score(e["results"]["multi_otsu"]["final"], e["slice"]["ground_truth"])
-                          for e in evaluations[split]]
-        rows.append({"phase": "2 segmentation", "metric": "IoU", "detail": "A multi-Otsu + rule filter",
-                     "split": split, **statistics(multi_otsu_iou, "slices")})
-
-        # Phase 3: pooled over all candidates ("overall"), plus mean/median/std over patients.
-        split_predictions = predictions[predictions["split"] == split]
-        pooled = classifier_scores(split_predictions)
-        per_patient = [classifier_scores(group) for _, group in split_predictions.groupby("case_id")]
-        source = "nested out-of-fold" if split == "train" else "final model"
-        for metric, key in (("accuracy", "accuracy"), ("sensitivity", "recall"), ("specificity", "specificity"),
-                            ("F1", "f1")):
-            rows.append({"phase": "3 classification", "metric": metric, "detail": f"k-NN, candidates ({source})",
-                         "split": split, "overall": pooled[key],
-                         **statistics([p[key] for p in per_patient], "patients")})
-    table = pd.DataFrame(rows)
-    return table[["phase", "metric", "detail", "split", "overall", "mean", "median", "std", "n", "unit"]]
-
-
-def per_patient_table(per_slice_all: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataFrame:
-    """One row per patient: segmentation and classification results."""
-    rows = []
-    for (split, case_id), group in per_slice_all.groupby(["split", "case_id"], sort=False):
-        scores = classifier_scores(predictions[predictions["case_id"] == case_id])
-        rows.append({"case_id": case_id, "split": split, "n_slices": len(group),
-                     "dice_mean": group["dice"].mean(), "dice_median": group["dice"].median(),
-                     "dice_min": group["dice"].min(), "iou_mean": group["iou"].mean(),
-                     "dice_multi_otsu_mean": group["dice_multi_otsu"].mean(),
-                     "area_error_pct_mean": group["area_error_pct"].mean(),
-                     "slices_below_threshold": int((group["dice"] < config.FAILURE_DICE_THRESHOLD).sum()),
-                     "classifier_accuracy": scores["accuracy"], "classifier_f1": scores["f1"],
-                     "tumour_slices": int(group["tumour_in_slice"].sum())})
+        slice_data = evaluation["slice"]
+        start = time.perf_counter()
+        details = segment_kidney_with_details(slice_data["hu"], slice_data["pixel_spacing"])
+        rows.append({"case_id": slice_data["case_id"], "slice_index": slice_data["slice_index"],
+                     "runtime_s": time.perf_counter() - start,
+                     "same_mask_as_evaluation": bool(np.array_equal(details["mask"], evaluation["results"][FINAL]["final"])),
+                     "predicted_kidney": details["predictions"].get("Kidney"),
+                     "predicted_tumor": details["predictions"].get("Tumor")})
     return pd.DataFrame(rows)
 
 
 # =============================================================================
-# 4. Figures
+# Tables
 # =============================================================================
-def figure_block_diagram(evaluation: dict) -> None:
-    """Pipeline block diagram with the real intermediate images of one test slice."""
-    slice_data, result, details = evaluation["slice"], evaluation["results"][FINAL], evaluation["details"]
+def per_patient_table(per_slice: pd.DataFrame) -> pd.DataFrame:
+    """One row per patient and algorithm: Dice and IoU (mean, median, min), slices below the threshold."""
+    grouped = per_slice.groupby(["split", "case_id", "algorithm"], sort=False)
+    table = grouped.agg(n_slices=("dice", "size"), dice_mean=("dice", "mean"), dice_median=("dice", "median"),
+                        dice_min=("dice", "min"), iou_mean=("iou", "mean"), iou_median=("iou", "median"),
+                        slices_below_threshold=("dice", lambda d: int((d < config.FAILURE_DICE_THRESHOLD).sum())),
+                        tumour_slices=("tumour_in_slice", "sum"), cyst_slices=("cyst_in_slice", "sum"))
+    return table.reset_index()
+
+
+def summary_table(per_slice: pd.DataFrame) -> pd.DataFrame:
+    """Mean, median and standard deviation of Dice and IoU per algorithm and split."""
+    grouped = per_slice.groupby(["algorithm", "split"], sort=False)
+    table = grouped.agg(n_slices=("dice", "size"), dice_mean=("dice", "mean"), dice_median=("dice", "median"),
+                        dice_std=("dice", "std"), iou_mean=("iou", "mean"), iou_median=("iou", "median"),
+                        iou_std=("iou", "std"),
+                        slices_below_threshold=("dice", lambda d: int((d < config.FAILURE_DICE_THRESHOLD).sum())))
+    return table.reset_index()
+
+
+def results_summary(segmentation: pd.DataFrame, runtimes: pd.DataFrame) -> pd.DataFrame:
+    """Every phase in one table: Phase 1 (step 2), Phase 2 (here), Phase 3 (step 4), runtime."""
+    rows = []
+    phase1 = pd.read_csv(config.TABLES_DIR / "step2_phase1_comparison.csv")
+    for algorithm in ["normalised_input", config.PHASE1_ALGORITHM_FOR_SEGMENTATION]:
+        for _, row in phase1[phase1["algorithm"] == algorithm].iterrows():
+            for metric in ("psnr", "cnr"):
+                if pd.notna(row[f"{metric}_mean"]):
+                    rows.append({"phase": "1 enhancement", "item": f"{algorithm}: {metric.upper()}", "split": row["split"],
+                                 "mean": row[f"{metric}_mean"], "median": row[f"{metric}_median"],
+                                 "std": row[f"{metric}_std"]})
+    for _, row in segmentation.iterrows():
+        for metric in ("dice", "iou"):
+            rows.append({"phase": "2 segmentation", "item": f"{row['algorithm']}: {metric.upper()}", "split": row["split"],
+                         "mean": row[f"{metric}_mean"], "median": row[f"{metric}_median"], "std": row[f"{metric}_std"]})
+    phase3 = pd.read_csv(config.TABLES_DIR / "step4_classification_results.csv")
+    for _, row in phase3.iterrows():
+        split = "train (cross-validation)" if row["evaluation"].startswith("cross") else "test"
+        for metric, name in [("accuracy", "accuracy"), ("recall", "sensitivity"), ("specificity", "specificity"),
+                             ("f1", "F1")]:
+            rows.append({"phase": "3 classification", "item": f"{row['label']} k-NN (k = {row['k']}): {name}",
+                         "split": split, "mean": row[metric], "median": np.nan, "std": np.nan})
+    if not runtimes.empty:
+        rows.append({"phase": "pipeline", "item": "runtime per slice (s)", "split": "test",
+                     "mean": runtimes["runtime_s"].mean(), "median": runtimes["runtime_s"].median(),
+                     "std": runtimes["runtime_s"].std()})
+    return pd.DataFrame(rows)
+
+
+# =============================================================================
+# Figures
+# =============================================================================
+def figure_block_diagram(evaluation: dict, row: pd.Series, predictions: dict) -> None:
+    """The pipeline, block by block, with the real intermediate images of one test slice."""
+    slice_data, final = evaluation["slice"], evaluation["results"][FINAL]
     truth = slice_data["ground_truth"]
-    dice = metrics.dice_coefficient(details["mask"], truth)
-    window_low = config.HU_WINDOW_LEVEL - config.HU_WINDOW_WIDTH / 2
+    def yes_no(label: str) -> str:
+        return {1: "yes", 0: "no"}.get(predictions.get(label), "-")
+
     blocks = [
-        ("1  Raw CT slice", "Hounsfield Units\n(KiTS23)", slice_data["hu"]),
-        ("2  Phase 1: enhancement", f"HU window [{window_low:g}, {window_low + config.HU_WINDOW_WIDTH:g}]\n"
-                                    "Perona-Malik diffusion\nhomomorphic filter\nhistogram equalisation",
-         evaluation["final_input"]),
-        ("3  Phase 2: segmentation", "spine centroid (raw HU)\nseeds from learned offsets\nseeded region growing",
-         evaluation["final_input"]),
-        ("4  Morphology", "opening, closing\nhole filling (my SEs)\nsmall-object removal", result["candidates"]),
-        ("5  Selection + classification", "rule filter: one region\nper side (learned zone)\n"
-                                          "k-NN: P(kidney) per region", evaluation["windowed"]),
-        ("6  Output", f"kidney mask\nred = predicted, green = truth\nDice {dice:.2f}", evaluation["windowed"]),
+        ("1  CT slice", "raw values\n(shown min to max)", evaluation["normalised"], None),
+        ("2  Phase 1", "contrast stretching to 0-255\nanisotropic diffusion\n(chosen by PSNR + CNR)",
+         evaluation["enhanced"], None),
+        ("3  Background removal", "one global threshold\nlargest blob, holes filled\nbody midline + back edge",
+         evaluation["normalised"], "body"),
+        ("4  Phase 2: Canny", f"sigma {config.CANNY_SIGMA}, thresholds\n{config.CANNY_LOW_THRESHOLD}/"
+                              f"{config.CANNY_HIGH_THRESHOLD}", evaluation["enhanced"], "edges"),
+        ("5  Morphology", f"each edge piece closed\n(disk r {config.CANNY_PIECE_CLOSING_RADIUS}) + filled,\n"
+                          f"opening (disk r {config.CANNY_OPENING_RADIUS})", final["candidates"], None),
+        ("6  Output", f"one kidney per side (zones)\nred = mine, green = truth\nDice {row['dice']:.2f}",
+         evaluation["normalised"], "overlay"),
+        ("7  Phase 3", f"19 features -> k-NN\nKidney: {yes_no('Kidney')}   Tumor: {yes_no('Tumor')}",
+         evaluation["normalised"], "mask"),
     ]
-    figure, axes = plt.subplots(1, len(blocks), figsize=(4 * len(blocks), 6.2))
-    for index, (axis, (title, text, image)) in enumerate(zip(axes, blocks)):
-        axis.imshow(image, cmap="gray")
-        if index == 2:
-            axis.contour(result["raw"], levels=[0.5], colors="yellow", linewidths=0.8)
-            for seed in result["seeds"]:
-                if seed["seed"] is not None:
-                    axis.plot(seed["seed"][1], seed["seed"][0], "o", color="orange", markersize=6)
-            spine_row, spine_col = evaluation["anatomy"]["spine"]
-            axis.plot(spine_col, spine_row, "c+", markersize=12, markeredgewidth=2)
-        if index == 4:
-            for region in details["regions"]:
-                axis.contour(region["mask"], levels=[0.5], colors="cyan", linewidths=1)
-                rows, cols = np.nonzero(region["mask"])
-                axis.text(cols.mean(), rows.min() - 12, f"P={region['p_kidney']:.2f}", color="cyan",
-                          ha="center", fontsize=9, fontweight="bold")
-        if index == 5:
-            axis.contour(truth, levels=[0.5], colors=config.GROUND_TRUTH_CONTOUR_COLOUR, linewidths=1)
-            axis.contour(details["mask"], levels=[0.5], colors=config.PREDICTED_CONTOUR_COLOUR, linewidths=1)
+    figure, axes = plt.subplots(1, len(blocks), figsize=(3.6 * len(blocks), 5.8))
+    for axis, (title, text, image, overlay) in zip(axes, blocks):
+        axis.imshow(image, cmap="gray", vmin=0, vmax=255 if image.dtype == np.uint8 else 1)
+        if overlay == "body":
+            axis.contour(evaluation["body"], levels=[0.5], colors="cyan", linewidths=0.8)
+            axis.axvline(evaluation["geometry"]["midline_col"], color="orange", linewidth=0.8)
+            axis.axhline(evaluation["geometry"]["back_row"], color="orange", linewidth=0.8)
+        if overlay == "edges":
+            axis.contour(final["edges"], levels=[0.5], colors="red", linewidths=0.4)
+        if overlay == "overlay":
+            axis.contour(truth, levels=[0.5], colors=config.GROUND_TRUTH_CONTOUR_COLOUR, linewidths=0.8)
+            axis.contour(final["final"], levels=[0.5], colors=config.PREDICTED_CONTOUR_COLOUR, linewidths=0.8)
+        if overlay == "mask":
+            axis.imshow(np.ma.masked_where(~final["final"], final["final"]), cmap="autumn", alpha=0.5)
         axis.set_title(title, fontsize=11, fontweight="bold")
         axis.text(0.5, -0.04, text, transform=axis.transAxes, ha="center", va="top", fontsize=9)
         axis.axis("off")
-    figure.subplots_adjust(wspace=0.25, bottom=0.25)
+    figure.subplots_adjust(wspace=0.22, bottom=0.25)
     for left, right in zip(axes[:-1], axes[1:]):
-        start = left.get_position()
-        end = right.get_position()
+        start, end = left.get_position(), right.get_position()
         y = (start.y0 + start.y1) / 2
         figure.add_artist(FancyArrowPatch((start.x1 + 0.002, y), (end.x0 - 0.002, y), transform=figure.transFigure,
-                                          arrowstyle="-|>", mutation_scale=18, color="black"))
+                                          arrowstyle="-|>", mutation_scale=16, color="black"))
     figure.suptitle(f"Kidney pipeline, end to end - test case {slice_data['case_id']} slice {slice_data['slice_index']}",
                     fontsize=13)
     save_figure(figure, "final_pipeline_block_diagram.png")
 
 
-def figure_results_panel(test_evaluations: list[dict], test_table: pd.DataFrame) -> None:
-    """Best, median and worst test slice of the final pipeline."""
-    ordered = test_table.sort_values("dice").reset_index(drop=True)
-    picks = {"best": ordered.iloc[-1], "median": ordered.iloc[len(ordered) // 2], "worst": ordered.iloc[0]}
-    by_key = {(e["slice"]["case_id"], e["slice"]["slice_index"]): e for e in test_evaluations}
-    figure, axes = plt.subplots(1, 3, figsize=(18, 6.6), layout="constrained")
-    for axis, (label, row) in zip(axes, picks.items()):
+def figure_results_panel(test_rows: pd.DataFrame, by_key: dict) -> None:
+    """Best, median and worst test slice of the final algorithm."""
+    ordered = test_rows.sort_values("dice").reset_index(drop=True)
+    picks = [("best", ordered.iloc[-1]), ("median", ordered.iloc[len(ordered) // 2]), ("worst", ordered.iloc[0])]
+    figure, axes = plt.subplots(1, 3, figsize=(16, 5.8))
+    for axis, (name, row) in zip(axes, picks):
         evaluation = by_key[(row["case_id"], row["slice_index"])]
-        plot_contour_overlay(axis, evaluation["windowed"], evaluation["details"]["mask"],
+        plot_contour_overlay(axis, evaluation["normalised"], evaluation["results"][FINAL]["final"],
                              evaluation["slice"]["ground_truth"],
-                             f"{label}: case {row['case_id']} slice {row['slice_index']} - Dice {row['dice']:.2f}")
-        axis.title.set_fontsize(12)
-    figure.suptitle("Final pipeline on TEST slices (red = predicted, green = ground truth)", fontsize=13)
+                             f"{name.upper()} test slice: case {row['case_id']} slice {row['slice_index']} - "
+                             f"Dice {row['dice']:.2f}")
+    figure.suptitle("Final pipeline on the test set (red = mine, green = ground truth)", fontsize=12)
+    figure.tight_layout()
     save_figure(figure, "final_test_results_panel.png")
 
 
-def figure_dice_per_patient(per_slice_all: pd.DataFrame) -> None:
-    """Dice of every slice, grouped by patient, training vs test."""
-    patients = per_slice_all.groupby(["split", "case_id"], sort=False).size().reset_index()[["split", "case_id"]]
-    patients = patients.sort_values(["split", "case_id"], ascending=[False, True]).reset_index(drop=True)
-    figure, axis = plt.subplots(figsize=(11, 5))
-    for position, row in patients.iterrows():
-        dice = per_slice_all[(per_slice_all["case_id"] == row["case_id"])]["dice"]
-        colour = "tab:blue" if row["split"] == "train" else "tab:red"
-        axis.scatter(np.full(len(dice), position), dice, color=colour, alpha=0.7, s=30)
-        axis.plot([position - 0.3, position + 0.3], [dice.mean()] * 2, color=colour, linewidth=3)
-    axis.axhline(config.FAILURE_DICE_THRESHOLD, color="grey", linestyle=":",
-                 label=f"failure threshold {config.FAILURE_DICE_THRESHOLD}")
-    axis.set_xticks(range(len(patients)), [f"{c}\n{s}" for s, c in zip(patients["split"], patients["case_id"])])
-    axis.set_ylabel("Dice")
-    axis.set_ylim(0, 1.02)
-    axis.set_title("Dice per patient - final pipeline (dots = slices, bar = patient mean; blue = train, red = test)")
-    axis.legend(loc="lower left")
+def figure_dice_per_patient(per_slice: pd.DataFrame) -> None:
+    """Dice of every slice, by patient (training patients, then test patients), both algorithms."""
+    patients = per_slice[["split", "case_id"]].drop_duplicates()
+    patients = pd.concat([patients[patients["split"] == "train"], patients[patients["split"] == "test"]])
+    figure, axis = plt.subplots(figsize=(12, 5))
+    for offset, algorithm, colour, marker in [(-0.15, "global_threshold", "0.55", "s"), (0.15, FINAL, "tab:blue", "o")]:
+        for position, (_, patient) in enumerate(patients.iterrows()):
+            rows = per_slice[(per_slice["case_id"] == patient["case_id"]) & (per_slice["algorithm"] == algorithm)]
+            axis.scatter(np.full(len(rows), position + offset), rows["dice"], s=22, color=colour, marker=marker,
+                         alpha=0.8, label=ALGORITHM_NAMES[algorithm] if position == 0 else None)
+            axis.plot([position + offset - 0.12, position + offset + 0.12], [rows["dice"].mean()] * 2,
+                      color=colour, linewidth=2)
+    n_train = int((patients["split"] == "train").sum())
+    if 0 < n_train < len(patients):
+        axis.axvline(n_train - 0.5, color="black", linewidth=1, linestyle="--")
+        axis.text(n_train - 0.45, 1.02, "test patients ->", fontsize=9)
+    axis.set_xticks(range(len(patients)), [f"case {c}\n({s})" for s, c in zip(patients["split"], patients["case_id"])],
+                    fontsize=8)
+    axis.axhline(config.MIN_TRAINING_MEAN_DICE, color="tab:red", linestyle=":", linewidth=1)
+    axis.set_ylabel("Dice per slice (bar = patient mean)")
+    axis.set_ylim(-0.03, 1.07)
+    axis.grid(axis="y", alpha=0.3)
+    axis.legend(fontsize=8, frameon=False, loc="lower right")
+    axis.set_title("Dice per slice and patient (dotted line = 0.75 quality gate)", fontsize=10)
+    figure.tight_layout()
     save_figure(figure, "final_dice_per_patient.png")
 
 
-def figure_failure_example(evaluation: dict, cause: str, dice: float) -> str:
-    """One example slice for a failure cause, with the seeds shown. Returns the file name."""
-    name = f"failure_{cause.replace(' ', '_')}.png"
-    figure, axis = plt.subplots(figsize=(7, 7.4))
-    slice_data = evaluation["slice"]
-    plot_contour_overlay(axis, evaluation["windowed"], evaluation["details"]["mask"], slice_data["ground_truth"],
-                         f"{cause}: case {slice_data['case_id']} slice {slice_data['slice_index']} - Dice {dice:.2f}\n"
-                         "red = predicted, green = truth, yellow = grown region, orange = seed, cyan + = spine")
-    axis.contour(evaluation["results"][FINAL]["raw"], levels=[0.5], colors="yellow", linewidths=0.8,
-                 linestyles="dashed")
-    for seed in evaluation["results"][FINAL]["seeds"]:
-        if seed["seed"] is not None:
-            axis.plot(seed["seed"][1], seed["seed"][0], "o", color="orange", markersize=7)
-    spine_row, spine_col = evaluation["anatomy"]["spine"]
-    axis.plot(spine_col, spine_row, "c+", markersize=14, markeredgewidth=2)
+def figure_failure_examples(cause: str, rows: pd.DataFrame, by_key: dict) -> str:
+    """Up to three slices of one failure cause: overlay, and the candidate regions with the edges."""
+    examples = rows.nsmallest(3, "dice")
+    figure, axes = plt.subplots(2, len(examples), figsize=(5.4 * len(examples), 10.6), squeeze=False)
+    for column, (_, row) in enumerate(examples.iterrows()):
+        evaluation = by_key[(row["case_id"], row["slice_index"])]
+        final, truth = evaluation["results"][FINAL], evaluation["slice"]["ground_truth"]
+        plot_contour_overlay(axes[0, column], evaluation["normalised"], final["final"], truth,
+                             f"{row['split']}: case {row['case_id']} slice {row['slice_index']} - Dice {row['dice']:.2f}\n"
+                             + row["reason"].replace("; ", "\n"))
+        axes[1, column].imshow(evaluation["enhanced"], cmap="gray", vmin=0, vmax=255)
+        axes[1, column].imshow(np.ma.masked_where(~final["candidates"], final["candidates"]), cmap="autumn", alpha=0.35)
+        axes[1, column].contour(final["edges"], levels=[0.5], colors="red", linewidths=0.3)
+        axes[1, column].contour(truth, levels=[0.5], colors=config.GROUND_TRUTH_CONTOUR_COLOUR, linewidths=0.8)
+        axes[1, column].set_title("Canny edges (red), filled candidate regions (orange),\nground truth (green)",
+                                  fontsize=8)
+        axes[1, column].axis("off")
+    figure.suptitle(f"Failure cause: {cause}", fontsize=12)
+    figure.tight_layout()
+    name = file_name_for(cause)
+    save_figure(figure, name)
+    return name
+
+
+def figure_patient(case_id: int, rows: pd.DataFrame, by_key: dict) -> str:
+    """All six slices of one patient: final overlay on top, edges and candidate regions below."""
+    rows = rows.sort_values("slice_index")
+    figure, axes = plt.subplots(2, len(rows), figsize=(4.2 * len(rows), 9.2), squeeze=False)
+    for column, (_, row) in enumerate(rows.iterrows()):
+        evaluation = by_key[(row["case_id"], row["slice_index"])]
+        final, truth = evaluation["results"][FINAL], evaluation["slice"]["ground_truth"]
+        plot_contour_overlay(axes[0, column], evaluation["normalised"], final["final"], truth,
+                             f"slice {row['slice_index']} - Dice {row['dice']:.2f}"
+                             + (f"\n{row['failure_cause']}" if row["failure_cause"] else ""))
+        axes[1, column].imshow(evaluation["enhanced"], cmap="gray", vmin=0, vmax=255)
+        axes[1, column].imshow(np.ma.masked_where(~final["candidates"], final["candidates"]), cmap="autumn", alpha=0.35)
+        axes[1, column].contour(final["edges"], levels=[0.5], colors="red", linewidths=0.3)
+        axes[1, column].contour(truth, levels=[0.5], colors=config.GROUND_TRUTH_CONTOUR_COLOUR, linewidths=0.8)
+        lesion = evaluation["slice"]["label_map"] >= config.TUMOUR_LABEL
+        if lesion.any():
+            axes[1, column].contour(lesion, levels=[0.5], colors="magenta", linewidths=0.8)
+        axes[1, column].axis("off")
+    split = rows["split"].iloc[0]
+    figure.suptitle(f"Case {case_id} ({split}): top = final result (red = mine, green = ground truth); "
+                    "bottom = Canny edges (red), filled candidates (orange), tumour/cyst (magenta)", fontsize=11)
+    figure.tight_layout()
+    name = f"failure_case_{case_id}.png"
     save_figure(figure, name)
     return name
 
 
 # =============================================================================
-# 5. Failure analysis report
+# Failure analysis document
 # =============================================================================
-def write_failure_analysis(test_table: pd.DataFrame, test_evaluations: list[dict]) -> pd.DataFrame:
-    """results/failure_analysis.md: test slices below the Dice threshold, grouped by cause."""
-    failures = test_table[test_table["dice"] < config.FAILURE_DICE_THRESHOLD].sort_values("dice")
-    by_key = {(e["slice"]["case_id"], e["slice"]["slice_index"]): e for e in test_evaluations}
-    counts = failures["failure_cause"].value_counts()
+def slice_list(rows: pd.DataFrame) -> str:
+    """'12/14: 0.00, 38/23: 0.51' for a table cell."""
+    return ", ".join(f"{r['case_id']}/{r['slice_index']}: {r['dice']:.2f}" for _, r in rows.iterrows()) or "-"
 
-    lines = ["# Failure analysis - final pipeline on the test set", "",
-             f"Final pipeline: {FINAL.replace('_', ' ')} + rule filter, k-NN check "
-             f"(`USE_CLASSIFIER_IN_PIPELINE = {config.USE_CLASSIFIER_IN_PIPELINE}`).",
-             f"{len(failures)} of {len(test_table)} test slices have Dice below {config.FAILURE_DICE_THRESHOLD} "
-             f"(test mean Dice {test_table['dice'].mean():.3f}, median {test_table['dice'].median():.3f}). "
-             "Each is assigned ONE primary cause by fixed rules (scripts/step5_evaluate_test_set.py, "
-             "`failure_cause`), checked in the order below.", "",
-             "| Cause | Count | Slices (case/slice: Dice) |", "|---|---|---|"]
-    for cause in FAILURE_CAUSES:
-        rows = failures[failures["failure_cause"] == cause]
-        listing = ", ".join(f"{r.case_id}/{r.slice_index}: {r.dice:.2f}" for r in rows.itertuples()) or "-"
-        lines.append(f"| {cause} | {counts.get(cause, 0)} | {listing} |")
-    lines.append("")
 
-    for cause, (explanation, fix) in FAILURE_CAUSES.items():
+def write_failure_analysis(per_slice: pd.DataFrame, summary: pd.DataFrame, by_key: dict) -> None:
+    """results/failure_analysis.md: every slice below the Dice threshold, by cause, plus cases 12 and 37."""
+    final_rows = per_slice[per_slice["algorithm"] == FINAL]
+    failures = final_rows[final_rows["failure_cause"] != ""]
+    splits = [s for s in ("train", "test") if (final_rows["split"] == s).any()]
+    names = {"train": "Training", "test": "Test"}
+
+    lines = ["# Failure analysis - final pipeline (Canny edges)", "",
+             "Generated by `scripts/step5_evaluate_test_set.py`. Every setting was fixed on the training slices "
+             "before the test slices were scored. A slice counts as a failure if its Dice is below "
+             f"{config.FAILURE_DICE_THRESHOLD}; each failure gets one primary cause from fixed rules "
+             "(`src/phase2_segmentation.py`, `explain_segmentation_failure`).", "",
+             "| | " + " | ".join(f"{names[s]} ({int((final_rows['split'] == s).sum())} slices)" for s in splits) + " |",
+             "|---|" + "---|" * len(splits)]
+    for algorithm in ALGORITHMS:
+        cells = []
+        for split in splits:
+            row = summary[(summary["algorithm"] == algorithm) & (summary["split"] == split)].iloc[0]
+            cells.append(f"Dice {row['dice_mean']:.3f} (median {row['dice_median']:.3f}), IoU {row['iou_mean']:.3f}")
+        lines.append(f"| {ALGORITHM_NAMES[algorithm]} | " + " | ".join(cells) + " |")
+    lines.append("| Canny slices below the threshold | " + " | ".join(
+        str(int((failures["split"] == s).sum())) for s in splits) + " |")
+    lines += ["", "## Causes", "", "| Cause | " + " | ".join(f"{names[s]} slices (case/slice: Dice)" for s in splits) + " |",
+              "|---|" + "---|" * len(splits)]
+    causes = [cause for cause in FAILURE_CAUSES if (failures["failure_cause"] == cause).any()]
+    for cause in causes:
+        cells = [slice_list(failures[(failures["failure_cause"] == cause) & (failures["split"] == s)]) for s in splits]
+        lines.append(f"| {cause} | " + " | ".join(cells) + " |")
+    lesion_failures = failures["tumour_in_slice"] | failures["cyst_in_slice"]
+    lines += ["", f"{int(lesion_failures.sum())} of the {len(failures)} failures are slices with tumour or cyst; "
+                  f"{int(failures['sliver_kidney'].sum())} have a kidney tip under {config.FAILURE_SLIVER_AREA_PX} "
+                  "pixels on one side.", ""]
+
+    for cause in causes:
+        what, fix = FAILURE_CAUSES[cause]
         rows = failures[failures["failure_cause"] == cause]
-        lines += [f"## {cause.capitalize()} ({len(rows)})", "", f"**What happens.** {explanation}", ""]
+        figure_name = figure_failure_examples(cause, rows, by_key)
+        lines += [f"### {cause.capitalize()} ({len(rows)})", "", f"**What happens.** {what}", "",
+                  f"![{cause}](figures/{figure_name})", "", f"**Realistic fix (future work).** {fix}", ""]
+
+    for case_id in CASE_NOTES:
+        rows = final_rows[final_rows["case_id"] == case_id]
         if rows.empty:
-            lines += ["No test slice failed for this reason.", ""]
-        else:
-            example = rows.iloc[0]
-            figure_name = figure_failure_example(by_key[(example["case_id"], example["slice_index"])], cause,
-                                                 example["dice"])
-            lines += [f"![{cause}](figures/{figure_name})", "",
-                      f"Example: case {example['case_id']} slice {example['slice_index']}, Dice {example['dice']:.2f}.", ""]
-        lines += [f"**Realistic fix (future work).** {fix}", ""]
+            continue
+        figure_name = figure_patient(case_id, rows, by_key)
+        split = rows["split"].iloc[0]
+        others = final_rows[(final_rows["split"] == split) & (final_rows["case_id"] != case_id)]
+        lines += [f"## Case {case_id} ({names[split].lower()})", "", CASE_NOTES[case_id], "",
+                  f"Patient mean Dice {rows['dice'].mean():.3f} (median {rows['dice'].median():.3f}); the other "
+                  f"{names[split].lower()} patients together: mean {others['dice'].mean():.3f} "
+                  f"(median {others['dice'].median():.3f}).", "",
+                  f"![case {case_id}](figures/{figure_name})", "",
+                  "| Slice | Dice | IoU | Tumour | Cyst | Cause |", "|---|---|---|---|---|---|"]
+        for _, row in rows.sort_values("slice_index").iterrows():
+            lines.append(f"| {row['slice_index']} | {row['dice']:.2f} | {row['iou']:.2f} | "
+                         f"{'yes' if row['tumour_in_slice'] else ''} | {'yes' if row['cyst_in_slice'] else ''} | "
+                         f"{row['failure_cause'] or '-'} |")
+        lines.append("")
 
+    global_rows = per_slice[(per_slice["algorithm"] == "global_threshold") & (per_slice["failure_cause"] != "")]
+    counts = global_rows["failure_cause"].value_counts()
+    lines += ["## Global thresholding (algorithm A)", "",
+              "One threshold puts liver, spleen, muscle and bowel wall on the same bright side as the kidney. "
+              f"A large opening (disk radius {config.GLOBAL_OPENING_RADIUS}) is needed to cut the kidney free, which "
+              "also erases small kidney tips. Where a patient has little fat around the kidneys, they lie directly "
+              "against the back muscles and the spine: kidneys, muscles and spine then form one bright blob that "
+              "the opening cannot split, and it is rejected as far too large for a kidney - so nothing is kept. "
+              "That is what happens on test cases 16 (all six slices) and 23 (five of six), and why algorithm A "
+              "generalises far worse than Canny. Its failures (Dice below the threshold), by primary cause: "
+              + ", ".join(f"{cause} {count}" for cause, count in counts.items()) + ".", ""]
     config.FAILURE_ANALYSIS_FILE.write_text("\n".join(lines), encoding="utf-8")
     print(f"    saved {config.FAILURE_ANALYSIS_FILE.relative_to(config.PROJECT_ROOT)}")
-    return failures
 
 
 # =============================================================================
-# 6. Export test images
+# Sample test images
 # =============================================================================
-def export_test_images(test_slices: list[dict]) -> None:
-    """Copy the 24 test .npz files and write a PNG preview (soft-tissue window) of each."""
+def write_png(path: Path, image: np.ndarray) -> None:
+    """Save a 2D uint8 array as a lossless greyscale PNG (works with any characters in the path)."""
+    ok, encoded = cv2.imencode(".png", image)
+    if not ok:
+        raise ValueError(f"could not encode {path}")
+    encoded.tofile(path)
+
+
+def export_test_images(evaluations: list[dict]) -> None:
+    """sample_test_images/: each test slice as .npz + normalised PNG + ground-truth mask PNG, and a README."""
     folder = config.SAMPLE_TEST_IMAGES_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    for slice_data in test_slices:
+    for old_file in list(folder.glob("case_*.npz")) + list(folder.glob("case_*.png")):
+        old_file.unlink()  # remove the previous export (the test cases may have changed)
+    for evaluation in evaluations:
+        slice_data = evaluation["slice"]
         source = data_loading.slice_file_path(slice_data["case_id"], slice_data["slice_index"])
-        if source.exists():  # in test-only mode the .npz files are already in this folder
-            shutil.copy2(source, folder / source.name)
-        plt.imsave(folder / source.with_suffix(".png").name, enh.apply_hu_window(slice_data["hu"]),
-                   cmap="gray", vmin=0, vmax=255)
-    (folder / "README.md").write_text(f"""# Sample test images
+        shutil.copy2(source, folder / source.name)
+        write_png(folder / source.with_suffix(".png").name, evaluation["normalised"])
+        write_png(folder / (source.stem + "_mask.png"), slice_data["ground_truth"].astype(np.uint8) * 255)
+    cases = ", ".join(str(c) for c in sorted({e["slice"]["case_id"] for e in evaluations}))
+    readme = f"""# Sample test images
 
-The {len(test_slices)} TEST slices used for the final evaluation (KiTS23 cases
-{', '.join(str(c) for c in sorted({s['case_id'] for s in test_slices}))}; 6 slices each), included because
-the results can be checked without downloading the full dataset.
+The {len(evaluations)} TEST slices used for the final evaluation (KiTS23 cases {cases}; 6 slices each),
+included so the results can be checked without downloading the full dataset.
 
-- `case_XXXXX_slice_YYY.npz` - raw data: `hu` (int16 Hounsfield Units, not windowed),
-  `kidney_mask` (1 = kidney, KiTS labels 1+2+3), `label_map` (KiTS labels 0-3),
-  `pixel_spacing` (row_mm, col_mm), `case_id`, `slice_index`. Load with `numpy.load`.
-- `case_XXXXX_slice_YYY.png` - preview only: soft-tissue window
-  [{config.HU_WINDOW_LEVEL - config.HU_WINDOW_WIDTH / 2:g}, {config.HU_WINDOW_LEVEL + config.HU_WINDOW_WIDTH / 2:g}] HU
-  mapped to 0-255. Use the `.npz` for processing (the PNG has lost the HU values).
+For each slice `case_XXXXX_slice_YYY`:
+- `.npz` - the raw data: `hu` (int16 raw CT values), `kidney_mask` (1 = kidney, KiTS labels 1+2+3),
+  `label_map` (KiTS labels 0-3), `pixel_spacing` (row_mm, col_mm), `case_id`, `slice_index`.
+  Load with `numpy.load`.
+- `.png` - the NORMALISED slice: 8-bit greyscale, stretched from the slice's own lowest value
+  (0) to its own highest value (255). This is exactly the first step of the pipeline, so
+  `src.pipeline.segment_kidney` gives the same mask from this PNG as from the `.npz`.
+- `_mask.png` - the ground-truth kidney mask: 255 = kidney (KiTS labels 1+2+3), 0 = not kidney.
+
+PNGs from other sources may be scaled differently (another window, another grey-level range,
+other software) and can give different results. The PNG has no pixel spacing, so the size
+features use a typical spacing ({config.DEFAULT_PIXEL_SPACING_MM[0]} mm); the mask itself does not depend on it.
 
 Orientation: standard radiology view (patient's front at the top, patient's right on the image left).
 
@@ -482,69 +544,71 @@ corticomedullary-phase CT. arXiv:2307.01984.
 
 The KiTS23 data is licensed under **CC BY-NC-SA 4.0**
 (https://creativecommons.org/licenses/by-nc-sa/4.0/): attribution, non-commercial use
-only, and derivatives shared under the same licence. These slices are extracted from the
-original volumes without modification of their values.
-""", encoding="utf-8")
-    print(f"    exported {len(test_slices)} test slices to {folder.relative_to(config.PROJECT_ROOT)}/")
+only, and derivatives shared under the same licence. The `.npz` slices are extracted from
+the original volumes without changing their values; the PNGs are derived from them.
+"""
+    (folder / "README.md").write_text(readme, encoding="utf-8")
+    print(f"    exported {len(evaluations)} test slices (.npz + 2 PNGs each) to {folder.relative_to(config.PROJECT_ROOT)}/")
 
 
 # =============================================================================
 # Main
 # =============================================================================
 def main() -> None:
-    print(f"Final pipeline: {FINAL} + {'k-NN' if config.USE_CLASSIFIER_IN_PIPELINE else 'rule filter'}, "
-          f"input {config.SEGMENTATION_CONTRAST}; k-NN check with {len(config.KNN_FEATURES)} features, k = {config.KNN_K}")
-    evaluations = {}
+    zones = seg.load_zones()
+    print(f"Final pipeline: Phase 1 {config.PHASE1_ALGORITHM_FOR_SEGMENTATION}, Phase 2 {FINAL} "
+          f"(compared with global thresholding), Phase 3 k-NN for {', '.join(config.LABELS)}")
+    jobs, have_training_data = [], True
     for split in ("train", "test"):
         try:
             slices = data_loading.load_split(split)
         except FileNotFoundError:
-            # A fresh copy of the repository has no data/: evaluate the test slices from
-            # sample_test_images/ only (training rows are left out of the tables).
-            print(f"   ({split} slices not available - data/ has not been prepared; test-only mode)")
+            # A fresh copy of the repository has no data/: the test slices come from sample_test_images/.
+            print(f"    ({split} slices not available - data/ has not been prepared; test-only mode)")
+            have_training_data = False
             continue
         for slice_data in slices:
             slice_data["split"] = split
-        print(f"1) Running the pipeline on {len(slices)} {split} slices...")
-        evaluations[split] = [evaluate_slice(s) for s in slices]
+            jobs.append((slice_data, zones))
+
+    print(f"\n1) Both algorithms on {len(jobs)} slices")
+    with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
+        evaluations = list(pool.map(evaluate_slice, jobs))
+    by_key = {(e["slice"]["case_id"], e["slice"]["slice_index"]): e for e in evaluations}
+    per_slice = pd.DataFrame([row for e in evaluations for row in e["rows"]])
+    test_evaluations = [e for e in evaluations if e["slice"]["split"] == "test"]
+    runtimes = time_final_pipeline(test_evaluations)
+    print(f"    final pipeline on the test slices: median {runtimes['runtime_s'].median():.2f} s per slice; "
+          f"same mask as evaluated here on {int(runtimes['same_mask_as_evaluation'].sum())} of {len(runtimes)}")
 
     print("\n2) Tables")
-    per_slice = {split: per_slice_table(evaluations[split]) for split in evaluations}
-    predictions = pd.read_csv(config.TABLES_DIR / "step4_candidate_predictions.csv")
-    summary = summary_table(evaluations, per_slice, predictions)
-    save_table(summary, "final_results_summary.csv")
-    save_table(per_slice["test"], "final_results_per_slice.csv")
-    per_slice_all = pd.concat(list(per_slice.values()), ignore_index=True)
-    save_table(per_patient_table(per_slice_all, predictions), "final_results_per_patient.csv")
-
-    print("\n    Headline numbers (mean +/- std, median):")
-    for _, row in summary.iterrows():
-        if row["phase"].startswith("1") and not row["detail"].startswith(("0", "4")):
-            continue
-        overall = f"  overall {row['overall']:.3f}" if pd.notna(row["overall"]) else ""
-        print(f"    {row['phase']:17s} {row['metric']:11s} {row['detail'][:40]:40s} {row['split']:5s} "
-              f"{row['mean']:.3f} +/- {row['std']:.3f} (median {row['median']:.3f}){overall}")
-
-    runtimes = per_slice["test"]["runtime_s"]
-    print(f"\n    runtime per test slice: median {runtimes.median():.2f} s, mean {runtimes.mean():.2f} s, "
-          f"max {runtimes.max():.2f} s (first call includes loading the models)")
-    regions = sum(per_slice["test"]["n_regions"])
-    low = sum(r["p_kidney"] < 0.5 for e in evaluations["test"] for r in e["details"]["regions"])
-    print(f"    k-NN check on the final test regions: {regions} regions, {low} with P(kidney) < 0.5")
+    summary = summary_table(per_slice)
+    save_table(per_slice, "final_segmentation_per_slice.csv")
+    save_table(per_patient_table(per_slice), "final_segmentation_per_patient.csv")
+    save_table(summary, "final_segmentation_summary.csv")
+    save_table(results_summary(summary, runtimes), "final_results_summary.csv")
+    print(summary[["algorithm", "split", "n_slices", "dice_mean", "dice_median", "dice_std", "iou_mean", "iou_median",
+                   "slices_below_threshold"]].round(3).to_string(index=False))
 
     print("\n3) Figures")
-    by_key = {(e["slice"]["case_id"], e["slice"]["slice_index"]): e for e in evaluations["test"]}
-    figure_block_diagram(by_key[config.EXAMPLE_HARD_TEST_SLICE])
-    figure_results_panel(evaluations["test"], per_slice["test"])
-    figure_dice_per_patient(per_slice_all)
+    test_rows = per_slice[(per_slice["split"] == "test") & (per_slice["algorithm"] == FINAL)]
+    median_row = test_rows.sort_values("dice").iloc[len(test_rows) // 2]
+    median_key = (median_row["case_id"], median_row["slice_index"])
+    pipeline_predictions = runtimes.set_index(["case_id", "slice_index"]).loc[median_key]
+    predictions = {label: int(pipeline_predictions[column]) for label, column in
+                   [("Kidney", "predicted_kidney"), ("Tumor", "predicted_tumor")] if pd.notna(pipeline_predictions[column])}
+    figure_block_diagram(by_key[median_key], median_row, predictions)
+    figure_results_panel(test_rows, by_key)
+    figure_dice_per_patient(per_slice)
 
     print("\n4) Failure analysis")
-    failures = write_failure_analysis(per_slice["test"], evaluations["test"])
-    for _, row in failures.iterrows():
-        print(f"    case {row['case_id']} slice {row['slice_index']:3d}  Dice {row['dice']:.2f}  {row['failure_cause']}")
+    write_failure_analysis(per_slice, summary, by_key)
+    failures = per_slice[(per_slice["algorithm"] == FINAL) & (per_slice["failure_cause"] != "")]
+    print(failures[["split", "case_id", "slice_index", "dice", "failure_cause"]].round(2).to_string(index=False))
 
-    print("\n5) Exporting test images")
-    export_test_images([e["slice"] for e in evaluations["test"]])
+    if have_training_data:
+        print("\n5) Exporting the test slices")
+        export_test_images(test_evaluations)
 
 
 if __name__ == "__main__":
