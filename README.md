@@ -173,7 +173,7 @@ labels: *Kidney* and *Tumor*. Features are ranked on the Tumor label by |Cohen's
 ## Key findings
 
 - **No Hounsfield units needed for normalisation.** Stretching each slice from its own minimum to maximum
-  keeps the kidney in a median of 37 grey levels and changes CNR by −0.1%; stretch limits from the slice's
+  keeps the kidney in a median of 37.5 grey levels and changes CNR by −0.1%; stretch limits from the slice's
   percentiles add grey levels but clip up to 68% of a kidney to white.
 - **Enhancement that "looks better" can separate the kidney worse.** Histogram equalisation, CLAHE and the
   homomorphic filter all lowered CNR; the homomorphic filter's illumination model does not fit CT.

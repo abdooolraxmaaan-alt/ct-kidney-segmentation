@@ -111,7 +111,7 @@ def reorient_to_display_orientation(nifti_image: nib.Nifti1Image) -> nib.Nifti1I
 def load_volume(case_id: int) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
     """Load one patient's CT volume (HU) and label volume, in display orientation.
 
-    Raw HU are kept (not 0-255) at this stage; windowing happens in Phase 1.
+    Raw HU are kept (not 0-255) at this stage; contrast stretching happens in Phase 1.
 
     Inputs:
         case_id: KiTS23 case number.

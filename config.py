@@ -295,7 +295,7 @@ RULE_FILTER_PICK_CANDIDATES = ["largest", "closest"]
 SEGMENTATION_ZONES_FILE = MODELS_DIR / "kidney_zones.json"   # zones learned from training ground truth
 
 # Which algorithm the final pipeline uses: the one with the higher training mean Dice.
-# CHOSEN: Canny - training mean Dice 0.808 (median 0.914) vs global thresholding 0.579 (0.663).
+# CHOSEN: Canny - training mean Dice 0.803 (median 0.900) vs global thresholding 0.643 (0.807).
 FINAL_SEGMENTATION_ALGORITHM = "canny"
 # Training mean Dice the final algorithm must reach (the project's quality gate).
 MIN_TRAINING_MEAN_DICE = 0.75
