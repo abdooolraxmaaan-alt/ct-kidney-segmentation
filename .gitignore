@@ -8,6 +8,7 @@ data.nosync/
 # Personal working notes - stay on this laptop only.
 CLAUDE.md
 CODE_GUIDE.md
+REWORK_PLAN.md
 
 # Python caches
 __pycache__/
