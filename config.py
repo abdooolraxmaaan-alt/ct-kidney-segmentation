@@ -304,85 +304,60 @@ MIN_TRAINING_MEAN_DICE = 0.75
 # =============================================================================
 # 5. PHASE 3 - FEATURES AND k-NN CLASSIFIER
 # =============================================================================
-# A candidate blob is labelled "kidney" (1) if at least this fraction of its
-# pixels lie inside the ground-truth kidney; otherwise "not kidney" (0).
-# Higher = stricter positive class.
-BLOB_KIDNEY_OVERLAP_FRACTION = 0.5
-# Blobs smaller than this are not even considered as candidates.
-MIN_CANDIDATE_AREA_PX = MIN_OBJECT_AREA_PX
+# One row per image. The features describe the FINAL Phase 2 kidney mask:
+#   10 shape + 5 GLCM texture + 4 grey-level statistics = 19 features.
+# GLCM and grey-level statistics are computed on the NORMALISED image (contrast
+# stretching), not on the Phase 1 output: anisotropic diffusion flattens the kidney's
+# inner texture, which is exactly what these features measure. No HU anywhere.
 
-# GLCM: computed on the WINDOWED image (before diffusion, which flattens texture).
-# Number of grey levels the blob is quantised to before counting pairs.
-# Fewer levels = more pairs per cell (stabler statistics on small blobs) but less detail.
-# 32 levels over the [-50, 250] HU window = about 9 HU per level.
-GLCM_LEVELS = 32
-# Pixel distance between the two pixels in each pair. 1 = immediate neighbours (fine texture).
+# GLCM: number of grey levels. The normalised image already has 256 levels and the kidney
+# occupies only about 20-40 of them, so it is NOT quantised further. Fewer levels = more
+# pairs per matrix cell (stabler on small kidneys) but finer texture is merged away.
+GLCM_LEVELS = 256
+# Pixel distance between the two pixels of each pair. 1 = immediate neighbours (fine texture).
 GLCM_DISTANCES = [1]
-# The four standard directions.
+# The four standard directions; each feature is averaged over them (orientation-independent).
 GLCM_ANGLES_DEGREES = [0, 45, 90, 135]
 
-# Every "CHOSEN" value below was picked by scripts/step4_train_classifier.py on the
-# 8 TRAINING patients, by 5-fold cross-validation grouped by patient.
+# All-zero rows: images without a kidney, represented by all-zero features with both
+# labels 0 (the group's CSV layout). Some go to the test set so that it contains
+# negatives and specificity can be calculated for the Kidney label.
+N_ALL_ZERO_ROWS_TRAIN = 15
+N_ALL_ZERO_ROWS_TEST = 5
 
-# Number of neighbours that vote. Small k = follows the training data closely (can
-# memorise noise); large k = smoother decision but small groups get outvoted.
-# Odd numbers avoid ties in a 2-class vote.
-# CHOSEN: 7 (CV F1 0.761 ± 0.116). Smaller k memorises single look-alike candidates;
-# larger k lets the far more numerous not-kidney candidates outvote real kidneys.
-KNN_K = 7
-KNN_K_CANDIDATES = list(range(1, 26, 2))        # 1, 3, 5, ..., 25
-# "uniform" = each neighbour gets one vote; "distance" = closer neighbours count more (1/distance).
-# CHOSEN: uniform (best F1 at k = 7).
+# The two yes/no labels a k-NN is trained for. "Kidney" is the lecturer's target;
+# "Tumor" = 1 if the slice contains tumour (KiTS23 label 2).
+LABELS = ["Kidney", "Tumor"]
+# Whether the Tumor model also learns from the all-zero rows. False: those rows have no
+# kidney at all, so "no tumour" is trivially true for them and would only inflate the
+# Tumor model's specificity. The Tumor model uses the 48 / 24 real images.
+TUMOR_MODEL_USES_ALL_ZERO_ROWS = False
+
+# k-NN. Number of neighbours that vote: small k follows the training data closely (can
+# memorise noise); large k gives a smoother decision but small groups get outvoted.
+# Odd numbers avoid ties in a 2-class vote. Chosen per label by grouped CV (below).
+KNN_K_CANDIDATES = list(range(1, 22, 2))        # 1, 3, 5, ..., 21
+# "uniform" = each neighbour has one vote. Kept fixed; only k is tuned.
 KNN_WEIGHTS = "uniform"
-KNN_WEIGHT_CANDIDATES = ["uniform", "distance"]
 # Distance used to find neighbours. Euclidean is the natural choice after standardising.
 KNN_METRIC = "euclidean"
-# Number of cross-validation folds (5). Folds hold out whole patients (GroupKFold).
+# Cross-validation folds. Folds hold out whole patients (GroupKFold); each all-zero row
+# is its own group, so it can sit in any fold.
 CV_FOLDS = 5
-# Which score picks k and the weighting. F1 copes with class imbalance (far more
-# not-kidney candidates than kidney ones); accuracy would reward saying "not kidney".
+# Which cross-validated score picks k (ties -> the smallest k). F1 balances
+# sensitivity and precision; accuracy would reward always answering the majority class.
 CV_SCORING = "f1"
+# CHOSEN k per label (scripts/step4_train_classifier.py, training only):
+#   Kidney: 3 - CV F1 0.990 for k = 3..17 (smallest wins). k = 1 gives 0.913: the one
+#           training image whose mask came out empty has all-zero features, and as the
+#           single nearest neighbour it makes held-out all-zero rows look like kidney.
+#   Tumor:  1 - CV F1 0.286 (sensitivity 0.22, specificity 0.80). Larger k lets the
+#           majority "no tumour" class win almost every vote (F1 0.07-0.17, then 0).
+KNN_K_FOR_LABEL = {"Kidney": 3, "Tumor": 1}
 
-# k-NN setting used WHILE selecting features: the k chosen by cross-validation on all 17
-# features (first run of step 4). Fixed here so selection and k-tuning do not chase each other.
-FEATURE_SELECTION_K = 7
-FEATURE_SELECTION_WEIGHTS = "uniform"
-# Features dropped BEFORE backward selection: compactness = 4*pi / circularity, so it
-# repeats circularity and the k-NN distance would count that shape property twice.
-KNN_FEATURES_DROPPED_BEFORE_SELECTION = ["compactness"]
-# The features the k-NN actually uses (all 17 are still computed and analysed).
-# CHOSEN by backward selection on grouped 5-fold CV F1 (training only): starting from
-# 16 features (CV F1 0.748), removing 9 one at a time raised it to 0.878. Removed, in
-# order: glcm_energy, hu_mean, glcm_entropy, glcm_contrast, solidity, glcm_homogeneity,
-# glcm_correlation, eccentricity, perimeter_to_area. Several are near-copies of a kept
-# feature (perimeter/area of area + circularity; the GLCM measures of each other and of
-# HU variance), and every extra feature adds noise to the k-NN distance.
-# Caution: chosen on the same 8 patients as the CV score, so 0.878 is optimistic. The
-# honest, nested estimate (selection repeated inside each fold) is CV F1 0.763. The
-# selection is unstable: folds kept 6-13 features; only dx, dy, hu_variance and
-# perimeter_to_area were chosen in all 5 folds (step4_nested_selection.csv).
-KNN_FEATURES = ["area", "circularity", "hu_variance", "hu_skewness", "hu_kurtosis",
-                "dx_from_spine", "dy_from_spine"]
-
-# Strategy B with the k-NN: how many seeds to try per side. If the k-NN rejects
-# the region grown from seed 1, the nearest kidney-like pixel outside that region
-# becomes seed 2, and so on. More = more chances to find a displaced kidney, but
-# also more chances to accept a look-alike on a side that has no kidney.
-SEED_MAX_ATTEMPTS = 3
-
-# Saved model files.
-CLASSIFIER_FILE = MODELS_DIR / "knn_classifier.joblib"
-SCALER_FILE = MODELS_DIR / "feature_scaler.joblib"
-
-# Whether pipeline.segment_kidney() lets the k-NN pick the kidney candidates
-# (True) or uses the Phase 2 rule filter (False). Needs models/ from step 4.
-# Either way the k-NN reports P(kidney) for each final region (segment_kidney_with_details),
-# so the classifier stays in the pipeline as a check that never deletes a region.
-# CHOSEN on TRAINING Dice only, with NESTED cross-validation (feature selection and k
-# tuning repeated inside each fold): region growing + k-NN + seed retry 0.745 vs
-# region growing + rule filter 0.777 -> False. (Without nesting the k-NN looked better,
-# 0.819, because feature selection had seen the held-out patients.) Test not used.
-USE_CLASSIFIER_IN_PIPELINE = False
+# Saved models (scaler + k-NN together) and the group CSV.
+KNN_MODEL_FILES = {"Kidney": MODELS_DIR / "knn_kidney.joblib", "Tumor": MODELS_DIR / "knn_tumor.joblib"}
+FEATURE_TABLE_CSV = TABLES_DIR / "step4_features.csv"
 
 # =============================================================================
 # 6. FIGURES
