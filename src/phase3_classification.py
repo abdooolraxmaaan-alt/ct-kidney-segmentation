@@ -7,7 +7,7 @@ Phase 3 covers:
          5 GLCM texture descriptors (0, 45, 90, 135 degrees) -> glcm_features_inside_mask
          4 grey-level statistical moments                    -> grey_level_statistics
        texture and grey levels come from the NORMALISED image, not the Phase 1 output
-       (anisotropic diffusion flattens the kidney's inner texture)  -> image_features
+       (the Phase 1 smoothing removes the kidney's fine texture)     -> image_features
     2. the feature table (CSV): one row per image, Kidney and Tumor labels, plus all-zero rows
        (images without a kidney)                                    -> image_row, all_zero_rows
     3. feature ranking on the Tumor label, |Cohen's d|              -> rank_features_by_cohens_d
@@ -186,7 +186,7 @@ def glcm_features_inside_mask(normalised_image: np.ndarray, mask: np.ndarray,
         entropy     = -sum p * log2(p)              (high = disordered texture)
 
     Each is averaged over the four angles, so it does not depend on the kidney's
-    orientation. Computed on the NORMALISED image: anisotropic diffusion would flatten
+    orientation. Computed on the NORMALISED image: the Phase 1 smoothing would flatten
     the texture being measured.
 
     How "inside the mask only" works: mask pixels get grey levels 1..levels, every

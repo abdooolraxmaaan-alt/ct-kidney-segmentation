@@ -2,34 +2,34 @@ phase,item,split,mean,median,std
 1 enhancement,normalised_input: CNR,train,3.408,2.975,1.615
 1 enhancement,normalised_input: CNR,test,3.366,2.728,1.936
 1 enhancement,normalised_input: CNR,all,3.394,2.83,1.715
-1 enhancement,anisotropic_diffusion: PSNR,train,40.159,40.344,0.813
-1 enhancement,anisotropic_diffusion: CNR,train,4.214,3.21,2.621
-1 enhancement,anisotropic_diffusion: PSNR,test,40.925,40.662,1.01
-1 enhancement,anisotropic_diffusion: CNR,test,3.659,3.068,2.016
-1 enhancement,anisotropic_diffusion: PSNR,all,40.415,40.519,0.949
-1 enhancement,anisotropic_diffusion: CNR,all,4.029,3.099,2.436
-2 segmentation,canny: DICE,train,0.8079,0.9144,0.2315
-2 segmentation,canny: IOU,train,0.7271,0.8424,0.2631
-2 segmentation,global_threshold: DICE,train,0.5789,0.6628,0.347
-2 segmentation,global_threshold: IOU,train,0.4817,0.4958,0.316
-2 segmentation,canny: DICE,test,0.7568,0.9188,0.2673
-2 segmentation,canny: IOU,test,0.6696,0.8498,0.3009
-2 segmentation,global_threshold: DICE,test,0.295,0.0,0.3973
-2 segmentation,global_threshold: IOU,test,0.2533,0.0,0.3622
-3 classification,Kidney k-NN (k = 3): accuracy,train (cross-validation),0.9841,,
-3 classification,Kidney k-NN (k = 3): sensitivity,train (cross-validation),0.9792,,
-3 classification,Kidney k-NN (k = 3): specificity,train (cross-validation),1.0,,
-3 classification,Kidney k-NN (k = 3): F1,train (cross-validation),0.9895,,
-3 classification,Kidney k-NN (k = 3): accuracy,test,1.0,,
-3 classification,Kidney k-NN (k = 3): sensitivity,test,1.0,,
-3 classification,Kidney k-NN (k = 3): specificity,test,1.0,,
-3 classification,Kidney k-NN (k = 3): F1,test,1.0,,
-3 classification,Tumor k-NN (k = 1): accuracy,train (cross-validation),0.5833,,
-3 classification,Tumor k-NN (k = 1): sensitivity,train (cross-validation),0.2222,,
-3 classification,Tumor k-NN (k = 1): specificity,train (cross-validation),0.8,,
-3 classification,Tumor k-NN (k = 1): F1,train (cross-validation),0.2857,,
-3 classification,Tumor k-NN (k = 1): accuracy,test,0.7083,,
-3 classification,Tumor k-NN (k = 1): sensitivity,test,0.625,,
-3 classification,Tumor k-NN (k = 1): specificity,test,0.75,,
-3 classification,Tumor k-NN (k = 1): F1,test,0.5882,,
-pipeline,runtime per slice (s),test,0.4328,0.4314,0.0687
+1 enhancement,bilateral: PSNR,train,43.493,43.822,0.927
+1 enhancement,bilateral: CNR,train,4.083,3.178,2.444
+1 enhancement,bilateral: PSNR,test,44.408,44.266,0.986
+1 enhancement,bilateral: CNR,test,3.726,2.969,2.262
+1 enhancement,bilateral: PSNR,all,43.798,43.891,1.036
+1 enhancement,bilateral: CNR,all,3.964,3.058,2.375
+2 segmentation,canny: DICE,train,0.8032,0.8999,0.1947
+2 segmentation,canny: IOU,train,0.7094,0.818,0.2422
+2 segmentation,global_threshold: DICE,train,0.6428,0.8071,0.3654
+2 segmentation,global_threshold: IOU,train,0.5665,0.6768,0.3576
+2 segmentation,canny: DICE,test,0.7317,0.8937,0.3012
+2 segmentation,canny: IOU,test,0.6477,0.808,0.3167
+2 segmentation,global_threshold: DICE,test,0.4823,0.5228,0.393
+2 segmentation,global_threshold: IOU,test,0.4068,0.3548,0.3637
+3 classification,Kidney k-NN (k = 1): accuracy,train (cross-validation),1.0,,
+3 classification,Kidney k-NN (k = 1): sensitivity,train (cross-validation),1.0,,
+3 classification,Kidney k-NN (k = 1): specificity,train (cross-validation),1.0,,
+3 classification,Kidney k-NN (k = 1): F1,train (cross-validation),1.0,,
+3 classification,Kidney k-NN (k = 1): accuracy,test,0.9655,,
+3 classification,Kidney k-NN (k = 1): sensitivity,test,0.9583,,
+3 classification,Kidney k-NN (k = 1): specificity,test,1.0,,
+3 classification,Kidney k-NN (k = 1): F1,test,0.9787,,
+3 classification,Tumor k-NN (k = 5): accuracy,train (cross-validation),0.6042,,
+3 classification,Tumor k-NN (k = 5): sensitivity,train (cross-validation),0.1667,,
+3 classification,Tumor k-NN (k = 5): specificity,train (cross-validation),0.8667,,
+3 classification,Tumor k-NN (k = 5): F1,train (cross-validation),0.24,,
+3 classification,Tumor k-NN (k = 5): accuracy,test,0.5833,,
+3 classification,Tumor k-NN (k = 5): sensitivity,test,0.375,,
+3 classification,Tumor k-NN (k = 5): specificity,test,0.6875,,
+3 classification,Tumor k-NN (k = 5): F1,test,0.375,,
+pipeline,runtime per slice (s),test,0.3558,0.3415,0.0961

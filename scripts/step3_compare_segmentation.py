@@ -323,7 +323,8 @@ def figure_structuring_elements() -> None:
 def figure_global_threshold(example: dict, result: dict) -> None:
     """Phase 1 output, histogram inside the body with the one threshold marked, bright side, final overlay."""
     figure, axes = plt.subplots(1, 4, figsize=(22, 5.6))
-    show(axes[0], example["enhanced"], "Phase 1 output (anisotropic diffusion)", vmin=0, vmax=255)
+    show(axes[0], example["enhanced"], f"Phase 1 output ({config.PHASE1_ALGORITHM_FOR_SEGMENTATION.replace('_', ' ')})",
+         vmin=0, vmax=255)
     body_values = example["enhanced"][example["body"]]
     axes[1].hist(body_values, bins=128, range=(0, 256), color="0.6", label="inside the body")
     axes[1].hist(example["enhanced"][example["ground_truth"]], bins=128, range=(0, 256), color="tab:green",

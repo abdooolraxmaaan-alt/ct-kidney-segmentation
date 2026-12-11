@@ -65,7 +65,7 @@ def segment_kidney_with_details(image: np.ndarray | str | Path,
     """Run the whole pipeline on one slice and return every result the demo app shows.
 
     Steps:
-        1. Phase 1: contrast stretching to 0-255 (normalised), then anisotropic diffusion
+        1. Phase 1: contrast stretching to 0-255 (normalised), then the bilateral filter
         2. Phase 2: background removal -> Canny edges -> each edge piece closed and
            filled -> opening -> one kidney per side (zones learned from training)
            -> closing + hole filling = the kidney mask

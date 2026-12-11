@@ -12,7 +12,7 @@ Run from the project folder:
 
 Opens .npz slices, or the normalised PNGs in sample_test_images/ (the ground truth is then
 read from the matching *_mask.png). Shows:
-    - the normalised slice, the Phase 1 output (anisotropic diffusion), the predicted mask,
+    - the normalised slice, the Phase 1 output (bilateral filter), the predicted mask,
       and the overlay (thin outlines: red = predicted, green = ground truth)
     - Dice and IoU for the slice, and the k-NN's Kidney and Tumor predictions
     - the classifiers' test scores (accuracy, sensitivity, specificity, F1)
@@ -218,7 +218,7 @@ class KidneyDemoApp:
         self.axes[0, 0].imshow(details["normalised"], cmap="gray", vmin=0, vmax=255)
         self.axes[0, 0].set_title("Slice (contrast stretched to 0-255)", fontsize=10)
         self.axes[0, 1].imshow(details["enhanced"], cmap="gray", vmin=0, vmax=255)
-        self.axes[0, 1].set_title("Phase 1 output (anisotropic diffusion)", fontsize=10)
+        self.axes[0, 1].set_title("Phase 1 output (bilateral filter)", fontsize=10)
         self.axes[1, 0].imshow(details["mask"], cmap="gray")
         self.axes[1, 0].set_title("Predicted kidney mask (Canny edges)", fontsize=10)
         plot_contour_overlay(self.axes[1, 1], details["normalised"], details["mask"], slice_data["ground_truth"],
@@ -253,7 +253,7 @@ class KidneyDemoApp:
             lines.append("  (models not found: run scripts/step4_train_classifier.py)")
         if slice_data["pixel_spacing"] is None:
             lines.append(f"  (PNG: typical pixel size {config.DEFAULT_PIXEL_SPACING_MM[0]} mm used)")
-        lines += ["", "Pipeline: contrast stretching", "  -> anisotropic diffusion -> Canny",
+        lines += ["", "Pipeline: contrast stretching", "  -> bilateral filter -> Canny",
                   "  -> my morphology -> rule filter", "  -> 19 features -> k-NN", f"Time:     {runtime:.2f} s", ""]
 
         if self.classifier_scores is not None:

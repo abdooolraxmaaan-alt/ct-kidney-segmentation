@@ -5,7 +5,7 @@ Run from the project folder:  .venv/bin/python scripts/step4_train_classifier.py
 
     1. segment every image (train and test) with the final Phase 2 algorithm and
        measure 19 features on its mask: 10 shape, 5 GLCM, 4 grey-level statistics
-       (GLCM and grey levels on the NORMALISED image, not the diffusion output)
+       (GLCM and grey levels on the NORMALISED image, not the smoothed Phase 1 output)
     2. the feature table (CSV): one row per image (48 train, 24 test) with case, slice, Kidney
        and Tumor labels, plus 20 all-zero rows (15 train, 5 test)
     3. rank the features on the Tumor label, training images with a non-empty mask (|Cohen's d|)

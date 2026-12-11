@@ -6,7 +6,7 @@ Phase 1 covers:
     then SIX algorithms, each applied SEPARATELY to the normalised slice (never chained):
     1. global histogram equalisation                  -> histogram_equalisation
     2. CLAHE                                          -> clahe_enhancement
-    3. Perona-Malik anisotropic diffusion             -> anisotropic_diffusion_perona_malik
+    3. bilateral filter (edge-preserving)             -> bilateral_filter
     4. median filter                                  -> median_filter
     5. Gaussian low-pass filter (frequency domain)    -> gaussian_lowpass_filter
     6. homomorphic filter (frequency domain)          -> homomorphic_filter
@@ -105,102 +105,47 @@ def clahe_enhancement(image: np.ndarray,
 
 
 # -----------------------------------------------------------------------------
-# 3-4. Spatial smoothing: anisotropic diffusion and median
+# 3-4. Spatial smoothing: bilateral filter and median
 # -----------------------------------------------------------------------------
-def perona_malik_conduction(gradient: np.ndarray, kappa: float, conduction: int) -> np.ndarray:
-    """How much "heat" may flow across a given intensity difference.
+def bilateral_filter(image: np.ndarray,
+                     sigma_colour: float = config.BILATERAL_SIGMA_COLOUR,
+                     sigma_space: float = config.BILATERAL_SIGMA_SPACE) -> np.ndarray:
+    """Edge-preserving smoothing: average each pixel with neighbours that are close AND similar.
 
-    Near 1 for small differences (noise -> smooth it), near 0 for large
-    differences (an organ edge -> leave it alone). Kappa sets where the switch happens.
+    Every output pixel is a weighted average of its neighbourhood. A neighbour's weight
+    is the product of two Gaussians:
 
-        conduction 1: g = exp(-(gradient / kappa)^2)      favours high-contrast edges
-        conduction 2: g = 1 / (1 + (gradient / kappa)^2)  favours wide regions
+        weight(q) = exp(-distance(p, q)^2 / (2 * sigma_space^2))         nearby pixels count more
+                  * exp(-(I(p) - I(q))^2 / (2 * sigma_colour^2))        similar grey levels count more
 
-    Inputs:
-        gradient: array of differences between a pixel and one neighbour.
-        kappa: edge threshold in grey levels.
-        conduction: 1 or 2 (which formula).
-    Outputs:
-        Array of conduction coefficients in (0, 1].
-    Reference:
-        Perona & Malik (1990), equations for g(.) - see anisotropic_diffusion_perona_malik.
-    """
-    ratio_squared = (gradient / kappa) ** 2
-    if conduction == 1:
-        return np.exp(-ratio_squared)
-    if conduction == 2:
-        return 1.0 / (1.0 + ratio_squared)
-    raise ValueError("conduction must be 1 or 2")
+        output(p) = sum of weight(q) * I(q)  /  sum of weight(q)
 
+    Inside an organ the grey levels are similar, so the noise is averaged away. Across an
+    edge (kidney next to fat) the grey-level difference is large, so those neighbours get
+    almost no weight and the edge stays sharp. A plain Gaussian blur has only the first
+    factor and blurs edges too.
 
-def anisotropic_diffusion_perona_malik(image: np.ndarray,
-                                       iterations: int = config.ANISO_ITERATIONS,
-                                       kappa: float = config.ANISO_KAPPA,
-                                       gamma: float = config.ANISO_GAMMA,
-                                       conduction: int = config.ANISO_CONDUCTION) -> np.ndarray:
-    """Edge-preserving smoothing: blur inside regions but not across edges.
-
-    Each iteration, every pixel looks at its 4 neighbours (north, south, east, west).
-    It moves towards each neighbour by  gamma * g(difference) * difference,
-    where g() is near 1 for small differences (noise) and near 0 for large ones
-    (edges). So noise is averaged away while the kidney/fat boundary stays sharp.
-
-        I_new = I + gamma * (gN*dN + gS*dS + gE*dE + gW*dW)
-
-    Written by hand with numpy (no library call) so every step can be explained.
+    The neighbourhood is a square of side 2 * ceil(2 * sigma_space) + 1: it reaches two
+    spatial standard deviations, beyond which the weights are negligible.
 
     Inputs:
         image: 2D uint8 normalised slice.
-        iterations: number of update steps (more = smoother).
-        kappa: edge threshold in grey levels (see perona_malik_conduction).
-        gamma: step size, must be <= 0.25 for the 4-neighbour scheme to be stable.
-        conduction: 1 or 2 (see perona_malik_conduction).
+        sigma_colour: range sigma in grey levels (see config).
+        sigma_space: spatial sigma in pixels (see config).
     Outputs:
         2D uint8 smoothed image.
     Reference:
-        Perona, P., & Malik, J. (1990). Scale-space and edge detection using
-        anisotropic diffusion. IEEE Transactions on Pattern Analysis and Machine
-        Intelligence, 12(7), 629-639.
+        Tomasi, C., & Manduchi, R. (1998). Bilateral filtering for gray and color images.
+        Proceedings of the Sixth International Conference on Computer Vision (ICCV), 839-846.
     """
-    if gamma > 0.25:
-        # With 4 neighbours, a larger step can overshoot and make the image oscillate.
-        raise ValueError("gamma must be <= 0.25 for a stable 4-neighbour update")
-
-    # Work in float so small fractional updates are not lost to rounding each iteration.
-    smoothed = image.astype(np.float64)
-
-    for _ in range(iterations):
-        # Difference from each pixel to its neighbour in each direction.
-        # Pixels on the image border have no neighbour outside, so their difference
-        # in that direction stays 0 (nothing flows in or out of the image).
-        difference_north = np.zeros_like(smoothed)
-        difference_north[1:, :] = smoothed[:-1, :] - smoothed[1:, :]
-
-        difference_south = np.zeros_like(smoothed)
-        difference_south[:-1, :] = smoothed[1:, :] - smoothed[:-1, :]
-
-        difference_east = np.zeros_like(smoothed)
-        difference_east[:, :-1] = smoothed[:, 1:] - smoothed[:, :-1]
-
-        difference_west = np.zeros_like(smoothed)
-        difference_west[:, 1:] = smoothed[:, :-1] - smoothed[:, 1:]
-
-        # Flow from each direction = conduction coefficient x difference.
-        total_flow = (
-            perona_malik_conduction(difference_north, kappa, conduction) * difference_north
-            + perona_malik_conduction(difference_south, kappa, conduction) * difference_south
-            + perona_malik_conduction(difference_east, kappa, conduction) * difference_east
-            + perona_malik_conduction(difference_west, kappa, conduction) * difference_west
-        )
-        smoothed = smoothed + gamma * total_flow
-
-    return np.clip(np.round(smoothed), 0, 255).astype(np.uint8)
+    radius = int(np.ceil(2 * sigma_space))
+    return cv2.bilateralFilter(image, 2 * radius + 1, sigma_colour, sigma_space)
 
 
 def median_filter(image: np.ndarray, kernel_size: int = config.MEDIAN_KERNEL_SIZE) -> np.ndarray:
     """Standard non-linear smoothing: replace each pixel by the median of its neighbourhood.
 
-    The standard baseline that anisotropic diffusion is compared against.
+    The standard smoothing filter that the bilateral filter is compared against.
 
     Inputs:
         image: 2D uint8 normalised slice.
@@ -393,8 +338,8 @@ def apply_phase1_algorithm(normalised_image: np.ndarray, algorithm: str) -> np.n
         return histogram_equalisation(normalised_image)
     if algorithm == "clahe":
         return clahe_enhancement(normalised_image)
-    if algorithm == "anisotropic_diffusion":
-        return anisotropic_diffusion_perona_malik(normalised_image)
+    if algorithm == "bilateral":
+        return bilateral_filter(normalised_image)
     if algorithm == "median":
         return median_filter(normalised_image)
     if algorithm == "gaussian_lowpass":

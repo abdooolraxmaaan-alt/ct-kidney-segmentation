@@ -1,5 +1,5 @@
 algorithm,split,n_slices,dice_mean,dice_median,dice_std,iou_mean,iou_median,iou_std,slices_below_threshold
-canny,train,48,0.8079,0.9144,0.2315,0.7271,0.8424,0.2631,16
-global_threshold,train,48,0.5789,0.6628,0.347,0.4817,0.4958,0.316,34
-canny,test,24,0.7568,0.9188,0.2673,0.6696,0.8498,0.3009,11
-global_threshold,test,24,0.295,0.0,0.3973,0.2533,0.0,0.3622,20
+canny,train,48,0.8032,0.8999,0.1947,0.7094,0.818,0.2422,21
+global_threshold,train,48,0.6428,0.8071,0.3654,0.5665,0.6768,0.3576,26
+canny,test,24,0.7317,0.8937,0.3012,0.6477,0.808,0.3167,11
+global_threshold,test,24,0.4823,0.5228,0.393,0.4068,0.3548,0.3637,18

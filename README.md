@@ -1,10 +1,10 @@
 # Classical kidney segmentation in abdominal CT (KiTS23)
 
 Segments both kidneys in abdominal CT slices with classical image processing — contrast stretching,
-anisotropic diffusion, Canny edge detection and morphology — then describes each slice with 19 shape,
+a bilateral filter, Canny edge detection and morphology — then describes each slice with 19 shape,
 texture and grey-level features and classifies it with k-NN. No deep learning, and no Hounsfield-unit
 windows or thresholds: every step works from the image's own grey levels.
-**Test Dice 0.757 (median 0.919)** on patients never used for any design decision.
+**Test Dice 0.732 (median 0.894)** on patients never used for any design decision.
 
 ![Best, median and worst test slices: red = predicted, green = ground truth](results/figures/final_test_results_panel.png)
 
@@ -16,7 +16,7 @@ Developed during my BSc in Computer Science as my component of a team medical-im
 
 1. **CT slice** — the raw values of one axial slice (or an already normalised PNG).
 2. **Phase 1, enhancement:** contrast stretching from the slice's own lowest to highest value onto 0–255,
-   then Perona–Malik anisotropic diffusion — chosen from six algorithms by PSNR and CNR.
+   then a bilateral filter — chosen from six algorithms by PSNR and CNR.
 3. **Background removal:** one global threshold separates the body from air and the scanner table;
    the body's midline and back edge anchor the kidney search zones.
 4. **Phase 2, segmentation:** Canny edges; each edge piece is closed with a disk and filled, then opened —
@@ -32,17 +32,18 @@ chosen on training patients only; the test set was scored once, after everything
 
 | | Training | Test |
 |---|---|---|
-| **Dice**, final method (Canny) | 0.808 (median 0.914) | **0.757 (median 0.919)** |
-| **IoU**, final method | 0.727 (median 0.842) | **0.670 (median 0.850)** |
-| Dice, comparison method (global thresholding) | 0.579 (median 0.663) | 0.295 (median 0.000) |
-| **Kidney k-NN** accuracy / sensitivity / specificity / F1 | 0.984 / 0.979 / 1.00 / 0.990 ¹ | 1.00 / 1.00 / 1.00 / 1.00 ² |
-| **Tumor k-NN** accuracy / sensitivity / specificity / F1 | 0.583 / 0.222 / 0.800 / 0.286 ¹ | 0.708 / 0.625 / 0.750 / 0.588 |
-| Runtime | | about 0.43 s per slice (Apple-silicon Mac) |
+| **Dice**, final method (Canny) | 0.803 (median 0.900) | **0.732 (median 0.894)** |
+| **IoU**, final method | 0.709 (median 0.818) | **0.648 (median 0.808)** |
+| Dice, comparison method (global thresholding) | 0.643 (median 0.807) | 0.482 (median 0.523) |
+| **Kidney k-NN** accuracy / sensitivity / specificity / F1 | 1.00 / 1.00 / 1.00 / 1.00 ¹ | 0.966 / 0.958 / 1.00 / 0.979 ² |
+| **Tumor k-NN** accuracy / sensitivity / specificity / F1 | 0.604 / 0.167 / 0.867 / 0.240 ¹ | 0.583 / 0.375 / 0.688 / 0.375 |
+| Runtime | | about 0.35 s per slice (Apple-silicon Mac) |
 
 ¹ 5-fold cross-validation grouped by patient. ² The Kidney label is trivially separated: its negatives are
-all-zero feature rows standing for images without a kidney (15 in training, 5 in test).
+all-zero feature rows standing for images without a kidney (15 in training, 5 in test); the one miss is a
+test slice whose segmentation came out empty.
 One patient in each split has a very large kidney tumour (cases 12 and 37) and accounts for most of the
-errors; without them the mean Dice is 0.870 (training) and 0.866 (test) — see
+errors; without them the mean Dice is 0.843 (training) and 0.827 (test) — see
 [Limitations](#limitations-and-failure-cases). All numbers: [`results/tables/final_results_summary.csv`](results/tables/final_results_summary.csv).
 
 ## Try it straight away
@@ -98,12 +99,12 @@ details = segment_kidney_with_details(raw_slice)  # {"mask", "normalised", "enha
 This downloads KiTS23 cases 12, 16–23 and 36–38 (about 0.7 GB: CT volumes from the
 [KiTS23 Hugging Face mirror](https://huggingface.co/datasets/neheller/KiTS-Challenge-Imaging),
 masks from the [official kits23 repository](https://github.com/neheller/kits23)) into `data/raw/`,
-then runs all five steps in about 9 minutes on a 12-core Mac. Results are identical on Python 3.12 and 3.14.
+then runs all five steps in under 10 minutes on a 12-core Mac. Results are identical on Python 3.12 and 3.14.
 
 | Step | Script | What it does |
 |---|---|---|
 | 1 | `scripts/step1_prepare_data.py` | 6 axial slices per patient across each kidney (skipping the outer 10%), 8/4 split by patient |
-| 2 | `scripts/step2_compare_enhancement.py` | normalisation check; tunes and compares six enhancement algorithms (PSNR, CNR) |
+| 2 | `scripts/step2_compare_enhancement.py` | normalisation check; tunes and compares six enhancement algorithms (PSNR, CNR) and applies the choice rule |
 | 3 | `scripts/step3_compare_segmentation.py` | background removal, kidney zones; tunes and compares global thresholding and Canny (Dice, IoU) |
 | 4 | `scripts/step4_train_classifier.py` | 19 features per image, feature table, feature ranking, two k-NN models (grouped cross-validation, test) |
 | 5 | `scripts/step5_evaluate_test_set.py` | final evaluation, failure analysis, test-image export |
@@ -117,7 +118,7 @@ every computer gets the same numbers (Python 3.11 is not supported: numpy 2.5 an
 config.py                  every setting, with what it does and why it was chosen
 src/
   data_loading.py          download, orientation, slice selection, patient split
-  phase1_enhancement.py    contrast stretching; HE, CLAHE, anisotropic diffusion, median, Gaussian low-pass, homomorphic; DFT
+  phase1_enhancement.py    contrast stretching; HE, CLAHE, bilateral, median, Gaussian low-pass, homomorphic; DFT
   phase2_segmentation.py   background removal, structuring elements, morphology, global thresholding, Canny, rule filter
   phase3_classification.py 19 features (shape, GLCM, grey-level moments), feature table, ranking, k-NN
   metrics.py               PSNR, CNR, edge strength, Dice, IoU, confusion matrix, accuracy/sensitivity/specificity/F1
@@ -136,34 +137,35 @@ because tumours and cysts lie inside the kidney outline. Every volume is turned 
 
 **Phase 1 — enhancement.** Each slice is normalised by contrast stretching from its own lowest to highest
 value onto 0–255 (no Hounsfield-unit window). Six algorithms are then each applied to the normalised slice
-— never one after another: global histogram equalisation, CLAHE (Zuiderveld, 1994), Perona–Malik
-anisotropic diffusion (Perona & Malik, 1990; written by hand in NumPy), a median filter, a Gaussian
+— never one after another: global histogram equalisation, CLAHE (Zuiderveld, 1994), a bilateral filter
+(Tomasi & Manduchi, 1998), a median filter, a Gaussian
 low-pass filter and a homomorphic filter (Oppenheim et al., 1968), the last two in the frequency domain
 via the 2D DFT. Each is tuned on the training slices; smoothing filters must keep ≥ 90% of the kidney's
 edge strength. The output passed on is the one with the highest contrast-to-noise ratio (CNR, kidney vs a
 ring of surrounding tissue; Bushberg et al., 2012) among those with PSNR ≥ 30 dB (Huynh-Thu & Ghanbari, 2008):
-anisotropic diffusion (training CNR 4.21 vs 3.41 for the normalised slice, PSNR 40 dB).
+the bilateral filter (range sigma 8 grey levels, spatial sigma 3 pixels; training CNR 4.08 vs 3.41 for the
+normalised slice, PSNR 43.5 dB).
 
 **Phase 2 — segmentation.** Background removal: one global threshold, found by the iterative method,
 separates the body from air; the largest blob is kept and its holes filled. The kidney zones are anchored
 on the body's own geometry (left–right midline, back edge, width) and learned from training masks only.
 Two algorithms from two categories are compared on the Phase 1 output:
 - **A: basic global thresholding** — one threshold for the whole image, iterative method — then an opening
-  with a disk of radius 13 to cut the kidney away from touching organs.
-- **B: Canny edge detection** (Canny, 1986; sigma 2.5, hysteresis thresholds 5/15). Each connected edge piece
+  with a disk of radius 9 to cut the kidney away from touching organs.
+- **B: Canny edge detection** (Canny, 1986; sigma 2, hysteresis thresholds 6/18). Each connected edge piece
   is closed with a disk of radius 28 (bridging the gap at the kidney's hilum) and filled, then opened with a
-  disk of radius 9. The closing radius is the smallest on the plateau of training Dice.
+  disk of radius 11. The closing radius is the smallest on the plateau of training Dice.
 
 Both are cleaned with hand-built disk structuring elements; a rule learned from training data then keeps at
 most one region per side, inside the usual kidney position and size, and closing + hole filling finish the
-mask. Canny won (training Dice 0.808 vs 0.579). Scored with Dice (Dice, 1945) and IoU (Jaccard, 1912).
+mask. Canny won (training Dice 0.803 vs 0.643). Scored with Dice (Dice, 1945) and IoU (Jaccard, 1912).
 
 **Phase 3 — classification.** Each slice is described by 19 features of its final mask: 10 shape
 descriptors (area, perimeter, compactness, perimeter-to-area ratio, major and minor axis, diameter,
 solidity, extent of the basic rectangle, number of connected components), 5 GLCM texture descriptors at
 0°/45°/90°/135° counted only inside the mask (contrast, correlation, energy, homogeneity, entropy;
 Haralick et al., 1973) and 4 grey-level moments (mean, variance, skewness, kurtosis). Texture and grey
-levels come from the normalised slice, because diffusion flattens texture. The feature table has one row
+levels come from the normalised slice, because the Phase 1 smoothing flattens texture. The feature table has one row
 per image plus 20 all-zero rows for images without a kidney. Features are standardised and classified with
 k-NN (Cover & Hart, 1967); k is tuned by 5-fold cross-validation grouped by patient (Kohavi, 1995), for two
 labels: *Kidney* and *Tumor*. Features are ranked on the Tumor label by |Cohen's d| (Cohen, 1988).
@@ -178,29 +180,29 @@ labels: *Kidney* and *Tumor*. Features are ranked on the Tumor label by |Cohen's
 - **Canny needs per-piece closing.** The kidney outline is open at the hilum. Closing each edge piece on its
   own bridges that gap; closing the whole edge map at once joins every organ and fills the abdomen.
 - **One global threshold does not generalise.** It works only where fat separates the kidney from the
-  back muscles. In two test patients with little such fat, kidneys, muscles and spine form one blob and
-  nothing is kept (test Dice 0.295 vs 0.757 for Canny).
-- **Large tumours are the main failure.** Slices with tumour or cyst score 0.74 (training) and 0.54 (test)
-  against 0.85 and 0.89 without; a kidney with a tumour of 8–9 cm has neither a kidney-sized nor a closed outline.
+  back muscles. In a test patient with little such fat (case 16), kidneys, muscles and spine form one blob
+  and nothing is kept (test Dice 0.482 overall vs 0.732 for Canny).
+- **Large tumours are the main failure.** Slices with tumour or cyst score 0.72 (training) and 0.55 (test)
+  against 0.86 and 0.84 without; a kidney with a tumour of 8–9 cm has neither a kidney-sized nor a closed outline.
 - **The Kidney label is easy; the Tumor label is not.** No single feature separates tumour slices well
-  (largest |Cohen's d| about 0.5: lower solidity and extent, higher kurtosis), and the Tumor k-NN has
-  cross-validated sensitivity 0.22.
+  (largest |Cohen's d| about 0.6: higher kurtosis, lower solidity and extent), and the Tumor k-NN has
+  cross-validated sensitivity 0.17.
 
 ## Limitations and failure cases
 
-11 of the 24 test slices score below Dice 0.85 (13 score 0.90 or more). Each failure is assigned a cause
+11 of the 24 test slices score below Dice 0.85 (12 score 0.90 or more). Each failure is assigned a cause
 by fixed rules and shown in [`results/failure_analysis.md`](results/failure_analysis.md), with a realistic fix:
 
 | Cause | Test slices | What goes wrong |
 |---|---|---|
-| outline not closed | 8 | Canny finds only parts of the outline (large tumours, faint borders); the kidney is never filled in |
-| under-segmented | 1 | the outline is placed inside the true boundary |
-| merged with a neighbour | 1 | a gap in the edges joins the kidney to a touching organ; the joined blob is rejected |
+| outline not closed | 6 | Canny finds only parts of the outline (large tumours, faint borders); the kidney is never filled in |
+| outside the kidney zone | 3 | the kidney's region is found but rejected: joined to a neighbour, or pushed off the usual position by a tumour |
+| nothing kept | 1 | an edge running round the whole abdomen is closed and filled, swallowing both kidneys |
 | false kidney | 1 | a region is kept on a side with no kidney on that slice |
 
 Wider limitations:
 - **Small sample:** 12 patients and 6 slices each; 4 test patients cannot give tight error bars, and one
-  patient (case 37) moves the test mean by 0.11.
+  patient (case 37) moves the test mean by 0.10.
 - **2D only:** each slice is processed alone; neighbouring slices would help with kidney tips and large tumours.
 - **Contrast-enhanced CT only,** in standard orientation. Other phases, scanners or orientations are untested.
 - **PNG input** works only for PNGs scaled like the ones in `sample_test_images/`.
@@ -232,7 +234,7 @@ derived from them, and all stay under that licence.
 - Jaccard, P. (1912). The distribution of the flora in the alpine zone. *New Phytologist, 11*(2), 37–50.
 - Kohavi, R. (1995). A study of cross-validation and bootstrap for accuracy estimation and model selection. *Proceedings of IJCAI*, 1137–1145.
 - Oppenheim, A. V., Schafer, R. W., & Stockham, T. G. (1968). Nonlinear filtering of multiplied and convolved signals. *Proceedings of the IEEE, 56*(8), 1264–1291.
-- Perona, P., & Malik, J. (1990). Scale-space and edge detection using anisotropic diffusion. *IEEE Transactions on Pattern Analysis and Machine Intelligence, 12*(7), 629–639.
+- Tomasi, C., & Manduchi, R. (1998). Bilateral filtering for gray and color images. *Proceedings of the Sixth International Conference on Computer Vision (ICCV)*, 839–846.
 - Zuiderveld, K. (1994). Contrast limited adaptive histogram equalization. In P. S. Heckbert (Ed.), *Graphics gems IV* (pp. 474–485). Academic Press.
 
 ## Licence

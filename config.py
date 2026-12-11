@@ -108,27 +108,21 @@ CLAHE_TILE_GRID = (8, 8)
 CLAHE_CLIP_CANDIDATES = [1.0, 2.0, 3.0, 4.0]
 CLAHE_TILE_CANDIDATES = [(4, 4), (8, 8), (16, 16)]
 
-# --- Algorithm 3: Perona-Malik anisotropic diffusion (edge-preserving smoothing) ---
-# More iterations = smoother image, but edges slowly start to wash out too.
-ANISO_ITERATIONS = 80
-# Kappa = edge threshold in grey levels. Differences well above kappa are treated as
-# edges and preserved; below it they are smoothed. Raise it = more smoothing (weak
-# edges lost); lower it = less smoothing (noise kept). After a full-range stretch one
-# grey level is about 9 raw units, so useful kappas are small.
-ANISO_KAPPA = 2
-# Step size per iteration. Must be <= 0.25 for the 4-neighbour scheme to be
-# numerically stable. Larger = faster smoothing per iteration. Kept fixed: the
-# amount of smoothing is controlled through ITERATIONS instead.
-ANISO_GAMMA = 0.15
-# Conduction function: 1 = exp(-(d/k)^2) (favours high-contrast edges),
-# 2 = 1/(1+(d/k)^2) (favours wide regions over small ones). Both from Perona & Malik (1990).
-# CHOSEN: kappa 2, 80 iterations, conduction 2 - highest median CNR (3.21) that keeps
-# >= 90% of the kidney edge strength (0.905). Kappa 3+ (g2) or kappa 8 (g1) raise CNR
-# slightly more but blur the kidney edge below 0.9.
-ANISO_CONDUCTION = 2
-ANISO_KAPPA_CANDIDATES = [1, 2, 3, 5, 8]
-ANISO_ITERATION_CANDIDATES = [5, 10, 20, 40, 80]
-ANISO_CONDUCTION_CANDIDATES = [1, 2]
+# --- Algorithm 3: bilateral filter (edge-preserving smoothing) ---
+# Each pixel becomes a weighted average of its neighbours; the weight falls with distance
+# (spatial sigma) AND with grey-level difference (range sigma), so edges are not blurred.
+# Range sigma in grey levels: neighbours that differ by much more than this barely count.
+# Raise it = more smoothing, weak edges blurred; lower it = less smoothing, noise kept.
+# After a full-range stretch one grey level is about 9 raw units, so useful values are small.
+BILATERAL_SIGMA_COLOUR = 8
+# Spatial sigma in pixels: how far the averaging reaches (the window spans +/- 2 sigma).
+# Raise it = smoother over a wider area; lower it = only immediate neighbours.
+# CHOSEN: range sigma 8, spatial sigma 3 - highest median CNR (3.18) that keeps >= 90% of
+# the kidney edge strength (0.953). Range sigma 12+ raises CNR slightly (up to 3.24) but
+# blurs the kidney edge below 0.9; range sigma 1-3 barely smooths.
+BILATERAL_SIGMA_SPACE = 3
+BILATERAL_SIGMA_COLOUR_CANDIDATES = [1, 2, 3, 5, 8, 12, 20]
+BILATERAL_SIGMA_SPACE_CANDIDATES = [1, 2, 3, 5]
 
 # --- Algorithm 4: median filter ---
 # Odd kernel side length. Bigger = removes more noise but rounds off corners / thin structures.
@@ -145,7 +139,7 @@ MEDIAN_KERNEL_CANDIDATES = [3, 5, 7]
 # spatial Gaussian of sigma 512 / (2 * pi * 50) = 1.6 pixels.
 # CHOSEN: D0 160 - the strongest smoothing that keeps >= 90% edge strength (0.923;
 # D0 120 gives 0.875). Median CNR 3.05. Being linear, it softens the kidney border
-# much more than the median or diffusion for the same CNR gain.
+# more than the median filter for a similar CNR gain.
 GAUSSIAN_LOWPASS_CUTOFF_D0 = 160
 GAUSSIAN_LOWPASS_CUTOFF_CANDIDATES = [20, 40, 60, 80, 120, 160, 200, 250]
 
@@ -170,7 +164,7 @@ HOMOMORPHIC_GAMMA_HIGH_CANDIDATES = [1.25, 1.5, 2.0]
 HOMOMORPHIC_CUTOFF_D0_CANDIDATES = [10, 30, 80]
 
 # --- How each algorithm's settings are chosen (training only) ---
-# Smoothing filters (median, anisotropic diffusion, Gaussian low-pass): the highest
+# Smoothing filters (bilateral, median, Gaussian low-pass): the highest
 # CNR among settings that keep at least this fraction of the kidney's edge strength
 # (metrics.edge_strength_on_boundary). Without it, CNR alone would always pick the
 # blurriest setting. Raise it = only very gentle smoothing allowed; lower it = more blur.
@@ -189,17 +183,20 @@ SELECTION_STATISTIC = "median"
 CNR_BACKGROUND_RING_PX = 10
 
 # --- The six algorithms, and the one whose output goes to Phase 2 ---
-PHASE1_ALGORITHMS = ["histogram_equalisation", "clahe", "anisotropic_diffusion",
+PHASE1_ALGORITHMS = ["histogram_equalisation", "clahe", "bilateral",
                      "median", "gaussian_lowpass", "homomorphic"]
 # Chosen by PSNR + CNR on the training slices (step 2). RULE: among the six, keep those
-# whose PSNR is at least 30 dB (the output stays close to the input: an average change
-# below about 8 grey levels, so grey levels were not remapped across the whole image),
-# then take the highest CNR (the kidney stands out most from the tissue around it,
-# which is what thresholding and edge detection need).
-# CHOSEN: anisotropic diffusion - highest training CNR (mean 4.21, median 3.21; the
-# normalised input has 3.41 / 2.97) with PSNR 40.2 dB. Runner-up: median 3x3 (CNR 3.77,
-# PSNR 44.4 dB). HE, CLAHE and homomorphic fall below 30 dB and lower CNR.
-PHASE1_ALGORITHM_FOR_SEGMENTATION = "anisotropic_diffusion"
+# whose training PSNR is at least PHASE1_MIN_PSNR_DB (the output stays close to the
+# input: an average change below about 8 grey levels, so grey levels were not remapped
+# across the whole image), then take the highest training CNR (the kidney stands out most
+# from the tissue around it, which is what thresholding and edge detection need).
+# Step 2 applies the rule with the mean and with the median over the training slices.
+PHASE1_MIN_PSNR_DB = 30
+# CHOSEN: the bilateral filter - highest training CNR by mean (4.08) and by median (3.18)
+# among the algorithms with PSNR >= 30 dB (its PSNR 43.5 dB); the normalised input has
+# 3.41 / 2.97. Runner-up: median 3x3 (3.77 / 3.09, PSNR 44.4 dB). HE, CLAHE and
+# homomorphic fall below 30 dB and lower CNR.
+PHASE1_ALGORITHM_FOR_SEGMENTATION = "bilateral"
 
 # =============================================================================
 # 4. PHASE 2 - SEGMENTATION
@@ -233,26 +230,26 @@ BODY_EDGE_MARGIN_PX = 3
 # Radius (pixels) of the disk used for OPENING the bright side: cuts the bridges that
 # join the kidney to liver, spleen, muscle or bowel. Bigger = cuts thicker bridges
 # but erodes thin kidney parts and loses small kidneys. 0 = no opening.
-# CHOSEN: 13 - training mean Dice 0.579 with the "largest" pick (9: 0.505, 17: 0.528,
-# 5: 0.421, none: 0.432).
+# CHOSEN (bilateral input): 9 - training mean Dice 0.643 with the "largest" pick (13: 0.642,
+# 17: 0.554, 5: 0.531, none: 0.475).
 # It must be this big because one threshold leaves the kidney joined to muscle and
 # liver through thick bridges; the cost is that small kidney tips disappear.
-GLOBAL_OPENING_RADIUS = 13
+GLOBAL_OPENING_RADIUS = 9
 GLOBAL_OPENING_RADIUS_CANDIDATES = [0, 5, 9, 13, 17]
 
 # --- Algorithm B: Canny edge detection on the Phase 1 output inside the body ---
 # Sigma of Canny's own Gaussian smoothing (pixels). Bigger = only broader, stronger
 # edges (fewer broken outlines from noise, but small structures are lost).
-# CHOSEN at closing radius 28: 2.5 (best training mean Dice per sigma: 2: 0.788,
-# 2.5: 0.808, 3: 0.803, 3.5: 0.788).
-CANNY_SIGMA = 2.5
+# CHOSEN at closing radius 28 (bilateral input): 2 (best training mean Dice per sigma:
+# 2: 0.803, 2.5: 0.800, 3: 0.792, 3.5: 0.781). Edge of the grid; not widened (plateau).
+CANNY_SIGMA = 2
 # Hysteresis thresholds on the gradient magnitude (grey levels per pixel). An edge
 # starts where the gradient exceeds HIGH and is followed while it stays above LOW.
 # Higher = fewer, stronger edges (outlines may break); lower = more edges (more clutter).
-# CHOSEN at closing radius 28: 5 / 15 (best per pair: 3/9 0.784, 4/12 0.803, 5/15 0.808,
-# 6/18 0.791).
-CANNY_LOW_THRESHOLD = 5
-CANNY_HIGH_THRESHOLD = 15
+# CHOSEN at closing radius 28 (bilateral input): 6 / 18 (best per pair: 3/9 0.767,
+# 4/12 0.781, 5/15 0.792, 6/18 0.803). Edge of the grid; not widened (plateau).
+CANNY_LOW_THRESHOLD = 6
+CANNY_HIGH_THRESHOLD = 18
 CANNY_SIGMA_CANDIDATES = [2, 2.5, 3, 3.5]
 CANNY_THRESHOLD_CANDIDATES = [(3, 9), (4, 12), (5, 15), (6, 18)]   # (low, high)
 # Each edge piece is closed with a disk of this radius, then filled. Must bridge the
@@ -260,7 +257,8 @@ CANNY_THRESHOLD_CANDIDATES = [(3, 9), (4, 12), (5, 15), (6, 18)]   # (low, high)
 # wider gaps, but a long curved edge then fills a larger area that is not an organ.
 # RULE: the SMALLEST radius on the plateau, i.e. whose best training mean Dice is within
 # CANNY_CLOSING_PLATEAU_TOLERANCE of the best radius. Best per radius: 12: 0.725,
-# 20: 0.789, 28: 0.808, 36: 0.812, 44: 0.818. Larger radii gained about 0.01 Dice, well
+# 20: 0.777, 28: 0.803, 36: 0.804, 44: 0.802 (bilateral input; diffusion input: 0.808 /
+# 0.812 / 0.818 for 28 / 36 / 44). Larger radii gained about 0.01 Dice or less, well
 # within the spread between slices (std 0.22), while a bigger disk fills more of
 # whatever an edge piece curves around.
 # CHOSEN: 28. The other Canny settings are then tuned at this radius.
@@ -271,9 +269,9 @@ CANNY_PIECE_CLOSING_RADIUS_CANDIDATES = [12, 20, 28, 36, 44]
 CANNY_CLOSING_PLATEAU_TOLERANCE = 0.01
 # Opening of the filled regions (disk radius): cuts thin bridges between a kidney
 # region and a neighbour that was filled with it. 0 = no opening.
-# CHOSEN at closing radius 28: 9 (best per radius: none 0.788, 5: 0.800, 7: 0.801,
-# 9: 0.808, 11: 0.807, 13: 0.795, 17: 0.783).
-CANNY_OPENING_RADIUS = 9
+# CHOSEN at closing radius 28 (bilateral input): 11 (best per radius: none 0.778,
+# 5: 0.786, 7: 0.787, 9: 0.796, 11: 0.803, 13: 0.801, 17: 0.790).
+CANNY_OPENING_RADIUS = 11
 CANNY_OPENING_RADIUS_CANDIDATES = [0, 3, 5, 7, 9, 11, 13, 15, 17]
 
 # --- Both algorithms ---
@@ -290,7 +288,8 @@ MIN_OBJECT_AREA_PX = 100
 ZONE_MARGIN_FRACTION = 0.10
 # Which allowed blob is kept on each side: "largest" (biggest blob in the zone) or
 # "closest" (closest to the usual kidney position and size, in training standard deviations).
-# CHOSEN at closing radius 28: "largest" (Canny best: largest 0.808, closest 0.807 - a tie).
+# CHOSEN at closing radius 28 (bilateral input): "largest" (Canny best: largest 0.803,
+# closest 0.801 - a tie).
 RULE_FILTER_PICK = "largest"
 RULE_FILTER_PICK_CANDIDATES = ["largest", "closest"]
 SEGMENTATION_ZONES_FILE = MODELS_DIR / "kidney_zones.json"   # zones learned from training ground truth
@@ -307,8 +306,8 @@ MIN_TRAINING_MEAN_DICE = 0.75
 # One row per image. The features describe the FINAL Phase 2 kidney mask:
 #   10 shape + 5 GLCM texture + 4 grey-level statistics = 19 features.
 # GLCM and grey-level statistics are computed on the NORMALISED image (contrast
-# stretching), not on the Phase 1 output: anisotropic diffusion flattens the kidney's
-# inner texture, which is exactly what these features measure. No HU anywhere.
+# stretching), not on the Phase 1 output: Phase 1 smooths away the kidney's fine inner
+# texture, which is exactly what these features measure. No HU anywhere.
 
 # GLCM: number of grey levels. The normalised image already has 256 levels and the kidney
 # occupies only about 20-40 of them, so it is NOT quantised further. Fewer levels = more
@@ -347,13 +346,12 @@ CV_FOLDS = 5
 # Which cross-validated score picks k (ties -> the smallest k). F1 balances
 # sensitivity and precision; accuracy would reward always answering the majority class.
 CV_SCORING = "f1"
-# CHOSEN k per label (scripts/step4_train_classifier.py, training only):
-#   Kidney: 3 - CV F1 0.990 for k = 3..17 (smallest wins). k = 1 gives 0.913: the one
-#           training image whose mask came out empty has all-zero features, and as the
-#           single nearest neighbour it makes held-out all-zero rows look like kidney.
-#   Tumor:  1 - CV F1 0.286 (sensitivity 0.22, specificity 0.80). Larger k lets the
-#           majority "no tumour" class win almost every vote (F1 0.07-0.17, then 0).
-KNN_K_FOR_LABEL = {"Kidney": 3, "Tumor": 1}
+# CHOSEN k per label (scripts/step4_train_classifier.py, training only; bilateral input):
+#   Kidney: 1 - CV F1 1.000 for k = 1..17 (ties -> smallest). Every training mask is
+#           non-empty, so the all-zero rows are separated perfectly.
+#   Tumor:  5 - CV F1 0.240 (sensitivity 0.17, specificity 0.87); k = 1: 0.133, 3: 0.222,
+#           7: 0.174; larger k: 0-0.10, as the majority "no tumour" class wins the vote.
+KNN_K_FOR_LABEL = {"Kidney": 1, "Tumor": 5}
 
 # Saved models (scaler + k-NN together) and the feature table.
 KNN_MODEL_FILES = {"Kidney": MODELS_DIR / "knn_kidney.joblib", "Tumor": MODELS_DIR / "knn_tumor.joblib"}

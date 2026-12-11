@@ -11,7 +11,7 @@ algorithms are then each applied SEPARATELY to the normalised slice (never chain
     1. tuning, on the 48 TRAINING slices only:
          histogram equalisation   no settings
          CLAHE                    clip limit x tile grid                 -> highest CNR
-         anisotropic diffusion    kappa x iterations x conduction        -> highest CNR that keeps
+         bilateral filter         range sigma x spatial sigma            -> highest CNR that keeps
          median                   kernel 3, 5, 7                            >= 90% of the kidney
          Gaussian low-pass        cut-off D0                                edge strength
          homomorphic              gamma_low x gamma_high x D0            -> highest CNR
@@ -34,7 +34,7 @@ Outputs:
     results/figures/step2_six_algorithms_train_example.png
     results/figures/step2_six_algorithms_hard_test_example.png
     results/figures/step2_smoothing_comparison.png   (kidney-edge zoom + what each filter removed)
-    results/figures/step2_diffusion_sweep.png
+    results/figures/step2_bilateral_sweep.png
     results/figures/step2_lowpass_and_median_sweep.png
     results/figures/step2_he_vs_clahe.png            (with histograms)
     results/figures/step2_frequency_filters.png      (spectra before/after + filter shapes)
@@ -62,12 +62,12 @@ from src import data_loading, metrics  # noqa: E402
 from src import phase1_enhancement as enh  # noqa: E402
 
 METRIC_COLUMNS = ["cnr", "psnr", "edge_ratio"]
-SMOOTHING_ALGORITHMS = ["anisotropic_diffusion", "median", "gaussian_lowpass"]
+SMOOTHING_ALGORITHMS = ["bilateral", "median", "gaussian_lowpass"]
 DISPLAY_NAMES = {
     "normalised_input": "normalised input (reference)",
     "histogram_equalisation": "histogram equalisation",
     "clahe": "CLAHE",
-    "anisotropic_diffusion": "anisotropic diffusion",
+    "bilateral": "bilateral filter",
     "median": "median filter",
     "gaussian_lowpass": "Gaussian low-pass",
     "homomorphic": "homomorphic filter",
@@ -225,12 +225,11 @@ def candidate_settings() -> list[dict]:
         for tiles in config.CLAHE_TILE_CANDIDATES:
             settings.append({"algorithm": "clahe", "setting": f"clip {clip_limit}, tiles {tiles[0]}x{tiles[1]}",
                              "clip_limit": clip_limit, "tiles": tiles[0]})
-    for conduction in config.ANISO_CONDUCTION_CANDIDATES:
-        for kappa in config.ANISO_KAPPA_CANDIDATES:
-            for iterations in config.ANISO_ITERATION_CANDIDATES:
-                settings.append({"algorithm": "anisotropic_diffusion",
-                                 "setting": f"kappa {kappa}, {iterations} it, g{conduction}",
-                                 "kappa": kappa, "iterations": iterations, "conduction": conduction})
+    for sigma_colour in config.BILATERAL_SIGMA_COLOUR_CANDIDATES:
+        for sigma_space in config.BILATERAL_SIGMA_SPACE_CANDIDATES:
+            settings.append({"algorithm": "bilateral",
+                             "setting": f"range sigma {sigma_colour}, spatial sigma {sigma_space}",
+                             "sigma_colour": sigma_colour, "sigma_space": sigma_space})
     for kernel in config.MEDIAN_KERNEL_CANDIDATES:
         settings.append({"algorithm": "median", "setting": f"kernel {kernel}x{kernel}", "kernel": kernel})
     for cutoff in config.GAUSSIAN_LOWPASS_CUTOFF_CANDIDATES:
@@ -250,9 +249,8 @@ def run_with_setting(image: np.ndarray, setting: dict) -> np.ndarray:
         return enh.histogram_equalisation(image)
     if algorithm == "clahe":
         return enh.clahe_enhancement(image, setting["clip_limit"], (setting["tiles"], setting["tiles"]))
-    if algorithm == "anisotropic_diffusion":
-        return enh.anisotropic_diffusion_perona_malik(image, setting["iterations"], setting["kappa"],
-                                                      config.ANISO_GAMMA, setting["conduction"])
+    if algorithm == "bilateral":
+        return enh.bilateral_filter(image, setting["sigma_colour"], setting["sigma_space"])
     if algorithm == "median":
         return enh.median_filter(image, setting["kernel"])
     if algorithm == "gaussian_lowpass":
@@ -277,12 +275,12 @@ def tune_on_training(train_slices: list[dict]) -> pd.DataFrame:
     """Score every candidate setting on every training slice; one summary row per setting.
 
     The slices are independent, so they are processed in parallel (one slice per CPU
-    core) - the diffusion sweep alone would otherwise take about 9 minutes.
+    core), which keeps the whole sweep under a minute.
     """
     with ProcessPoolExecutor(max_workers=os.cpu_count()) as pool:
         rows_per_slice = list(pool.map(score_all_settings_on_one_slice, train_slices))
     per_slice = pd.DataFrame([row for rows in rows_per_slice for row in rows])
-    parameter_columns = ["algorithm", "setting", "clip_limit", "tiles", "kappa", "iterations", "conduction",
+    parameter_columns = ["algorithm", "setting", "clip_limit", "tiles", "sigma_colour", "sigma_space",
                          "kernel", "cutoff_d0", "gamma_low", "gamma_high"]
     return summarise(per_slice, parameter_columns, METRIC_COLUMNS)
 
@@ -313,13 +311,12 @@ def report_choice(name: str, chosen_on_training: tuple, value_in_config: tuple) 
 
 def report_all_choices(winners: dict) -> None:
     """Compare every training winner with config.py."""
-    clahe, diffusion, median = winners["clahe"], winners["anisotropic_diffusion"], winners["median"]
+    clahe, bilateral, median = winners["clahe"], winners["bilateral"], winners["median"]
     lowpass, homomorphic = winners["gaussian_lowpass"], winners["homomorphic"]
     report_choice("CLAHE (clip, tiles)", (clahe["clip_limit"], clahe["tiles"]),
                   (config.CLAHE_CLIP_LIMIT, config.CLAHE_TILE_GRID[0]))
-    report_choice("diffusion (kappa, iterations, g)",
-                  (diffusion["kappa"], diffusion["iterations"], diffusion["conduction"]),
-                  (config.ANISO_KAPPA, config.ANISO_ITERATIONS, config.ANISO_CONDUCTION))
+    report_choice("bilateral (range, spatial sigma)", (bilateral["sigma_colour"], bilateral["sigma_space"]),
+                  (config.BILATERAL_SIGMA_COLOUR, config.BILATERAL_SIGMA_SPACE))
     report_choice("median (kernel)", (median["kernel"],), (config.MEDIAN_KERNEL_SIZE,))
     report_choice("Gaussian low-pass (D0)", (lowpass["cutoff_d0"],), (config.GAUSSIAN_LOWPASS_CUTOFF_D0,))
     report_choice("homomorphic (gL, gH, D0)",
@@ -364,6 +361,23 @@ def print_comparison(comparison: pd.DataFrame) -> None:
         print(f"    {split.upper()} ({int(rows['n_slices'].iloc[0])} images)")
         print(rows[["algorithm", "psnr_mean", "cnr_mean", "psnr_median", "cnr_median", "edge_ratio_median"]]
               .round(2).to_string(index=False))
+
+
+def choose_phase1_output(comparison: pd.DataFrame) -> dict:
+    """Apply the Phase 1 rule on the TRAINING rows, with the mean and with the median.
+
+    RULE (config.py): keep the algorithms whose training PSNR is at least
+    config.PHASE1_MIN_PSNR_DB, then take the one with the highest training CNR.
+
+    Outputs:
+        {"mean": winner by the means, "median": winner by the medians}
+    """
+    train = comparison[(comparison["split"] == "train") & (comparison["algorithm"] != "normalised_input")]
+    winners = {}
+    for statistic in ("mean", "median"):
+        allowed = train[train[f"psnr_{statistic}"] >= config.PHASE1_MIN_PSNR_DB]
+        winners[statistic] = allowed.loc[allowed[f"cnr_{statistic}"].idxmax(), "algorithm"]
+    return winners
 
 
 # =============================================================================
@@ -423,8 +437,8 @@ def figure_smoothing(slice_data: dict) -> None:
     results = {
         "normalised input": normalised,
         f"median {config.MEDIAN_KERNEL_SIZE}x{config.MEDIAN_KERNEL_SIZE}": enh.median_filter(normalised),
-        f"anisotropic diffusion\nkappa {config.ANISO_KAPPA}, {config.ANISO_ITERATIONS} it, g{config.ANISO_CONDUCTION}":
-            enh.anisotropic_diffusion_perona_malik(normalised),
+        f"bilateral filter\nrange sigma {config.BILATERAL_SIGMA_COLOUR}, spatial sigma {config.BILATERAL_SIGMA_SPACE}":
+            enh.bilateral_filter(normalised),
         f"Gaussian low-pass D0 {config.GAUSSIAN_LOWPASS_CUTOFF_D0}": enh.gaussian_lowpass_filter(normalised),
     }
     box = kidney_zoom_box(slice_data["ground_truth"])
@@ -444,19 +458,18 @@ def figure_smoothing(slice_data: dict) -> None:
     save_figure(figure, "step2_smoothing_comparison.png")
 
 
-def figure_diffusion_sweep(tuning_table: pd.DataFrame) -> None:
-    """Heatmaps of median training CNR and edge ratio over kappa x iterations (chosen conduction)."""
-    rows = tuning_table[(tuning_table["algorithm"] == "anisotropic_diffusion")
-                        & (tuning_table["conduction"] == config.ANISO_CONDUCTION)]
-    figure, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+def figure_bilateral_sweep(tuning_table: pd.DataFrame) -> None:
+    """Heatmaps of median training CNR and edge ratio over range sigma x spatial sigma."""
+    rows = tuning_table[tuning_table["algorithm"] == "bilateral"]
+    figure, axes = plt.subplots(1, 2, figsize=(11, 4.6))
     for axis, column, title in [(axes[0], "cnr_median", "median CNR (higher = better)"),
                                 (axes[1], "edge_ratio_median", "median edge-strength ratio (1 = edges kept)")]:
-        grid = rows.pivot(index="kappa", columns="iterations", values=column)
+        grid = rows.pivot(index="sigma_colour", columns="sigma_space", values=column)
         image = axis.imshow(grid.values, cmap="Blues", aspect="auto")
-        axis.set_xticks(range(len(grid.columns)), [int(v) for v in grid.columns])
+        axis.set_xticks(range(len(grid.columns)), [f"{v:g}" for v in grid.columns])
         axis.set_yticks(range(len(grid.index)), [f"{v:g}" for v in grid.index])
-        axis.set_xlabel("iterations")
-        axis.set_ylabel("kappa (grey levels)")
+        axis.set_xlabel("spatial sigma (pixels)")
+        axis.set_ylabel("range sigma (grey levels)")
         axis.set_title(title, fontsize=9)
         midpoint = (np.nanmax(grid.values) + np.nanmin(grid.values)) / 2
         for r in range(grid.shape[0]):
@@ -465,9 +478,10 @@ def figure_diffusion_sweep(tuning_table: pd.DataFrame) -> None:
                 axis.text(c, r, f"{value:.2f}", ha="center", va="center", fontsize=8,
                           color="white" if value > midpoint else "black")
         figure.colorbar(image, ax=axis)
-    figure.suptitle(f"Perona-Malik sweep on 48 training slices (conduction g{config.ANISO_CONDUCTION}, "
-                    f"step {config.ANISO_GAMMA}). Chosen: kappa {config.ANISO_KAPPA}, {config.ANISO_ITERATIONS} iterations")
-    save_figure(figure, "step2_diffusion_sweep.png")
+    figure.suptitle(f"Bilateral filter sweep on 48 training slices. Chosen: range sigma {config.BILATERAL_SIGMA_COLOUR}, "
+                    f"spatial sigma {config.BILATERAL_SIGMA_SPACE} (highest CNR with edge ratio >= "
+                    f"{config.MIN_EDGE_STRENGTH_RATIO})")
+    save_figure(figure, "step2_bilateral_sweep.png")
 
 
 def figure_lowpass_and_median_sweep(tuning_table: pd.DataFrame) -> None:
@@ -610,6 +624,10 @@ def main() -> None:
     save_table(per_slice, "step2_phase1_per_slice.csv")
     save_table(comparison, "step2_phase1_comparison.csv")
     print_comparison(comparison)
+    winners = choose_phase1_output(comparison)
+    print(f"\n    Phase 1 choice (PSNR >= {config.PHASE1_MIN_PSNR_DB} dB, then highest CNR; training): "
+          f"by mean -> {winners['mean']}, by median -> {winners['median']}")
+    print(f"    config.PHASE1_ALGORITHM_FOR_SEGMENTATION = {config.PHASE1_ALGORITHM_FOR_SEGMENTATION}")
 
     # ---- 3. Figures ----
     print("\n3) Figures")
@@ -619,7 +637,7 @@ def main() -> None:
     figure_six_algorithms(example, "step2_six_algorithms_train_example.png", "training")
     figure_six_algorithms(hard_test, "step2_six_algorithms_hard_test_example.png", "TEST - reported only")
     figure_smoothing(example)
-    figure_diffusion_sweep(tuning_table)
+    figure_bilateral_sweep(tuning_table)
     figure_lowpass_and_median_sweep(tuning_table)
     figure_he_vs_clahe(example)
     figure_frequency_filters(example)

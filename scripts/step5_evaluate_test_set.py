@@ -65,10 +65,11 @@ ALGORITHM_NAMES = {"global_threshold": "A: global thresholding", "canny": "B: Ca
 FAILURE_CAUSES = {
     "nothing kept": (
         "No candidate region inside the learned kidney zone had a kidney-like size, so the slice gets an "
-        "empty mask. This happens at the kidney's top or bottom, where a small kidney is pressed against "
-        "the liver or spleen with no visible edge between them.",
-        "Use the neighbouring slices (3D): carry the kidney's position from the slices above and below, "
-        "and look for a weaker edge only there."),
+        "empty mask. On test slice 16/70 one long edge - the inner border of the abdominal wall - runs almost "
+        "all the way round the abdomen. The closing seals that loop, and filling turns the whole abdominal "
+        "cavity into one region that swallows both kidneys and is far too large for the kidney zone.",
+        "Reject filled regions far larger than any kidney and fall back to the regions enclosed inside them "
+        "(the kidney outlines are still there), or close only edge pieces of kidney-like length."),
     "outline not closed": (
         "Canny found only parts of the kidney's outline. The gaps were wider than the closing disk "
         f"(radius {config.CANNY_PIECE_CLOSING_RADIUS}) can bridge, so the kidney was never filled in as a "
@@ -76,11 +77,14 @@ FAILURE_CAUSES = {
         "the usual kidney, and parts of its border with fat or bowel are faint.",
         "Fill the convex hull of the edge pieces inside the kidney zone when no closed region is found, or "
         "use 3D context; a dedicated lesion segmentation would capture large tumours directly."),
-    "merged with a neighbour": (
-        "The kidney's filled region joined a touching organ (liver, spleen, bowel or psoas muscle) through a "
-        "gap in the edges. The joined blob is too big or off-centre for the learned zone, so it is rejected.",
-        "Split blobs that are too large at their narrowest neck (a larger opening only for those blobs), "
-        "then apply the zone rule to the pieces."),
+    "outside the kidney zone": (
+        "The kidney's region was found, but the rule filter rejected it because its centre or size falls "
+        "outside the zone learned from the training kidneys. It happens in two ways: the region joined a touching "
+        "organ through a gap in the edges, which drags its centre or inflates its size (test slice 37/27: only "
+        "44% of the joined region is kidney); or the kidney itself is unusual (test slice 37/44: the 9 cm tumour "
+        "pushes the kidney's centre further to the side than any training kidney).",
+        "Split joined regions at their narrowest neck before the zone check, and learn the zones from more, and "
+        "more varied, training patients (including large tumours)."),
     "wrong blob picked": (
         "The kidney was a candidate, but the rule filter kept a different blob on that side - a bowel loop "
         "or vessel that is larger or nearer the usual kidney position.",
@@ -115,19 +119,20 @@ CASE_NOTES = {
          "tumour pixels, roughly 8 cm across). The tumour bulges into the fat and bowel around it and its border "
          "is faint in places, so Canny finds only scattered pieces of the left kidney's outline. The gaps are far "
          "wider than the closing disk can bridge, so the tumour-bearing kidney is never filled in (slices 18-32, "
-         "'outline not closed'). The right kidney, without tumour, is found on slices 18-27. Slice 14 is the top "
-         "of the right kidney, pressed against the liver with no visible edge between them, so nothing is kept. "
-         "On slices 32 and 36 a bowel region is kept on the right side, where the kidney is only a small tip "
-         "(slice 32) or absent (slice 36)."),
+         "'outline not closed'). The right kidney, without tumour, is found on slices 14-27 (slice 14: Dice "
+         "0.96). On slice 32 a bowel region is kept on the right side instead of the small tip of the right "
+         "kidney, and on slice 36, below the right kidney, a bowel region is kept there as a false kidney."),
     37: ("Test patient with a very large tumour in the left kidney (slices 33-49; on slice 44 about 7,700 "
          "tumour pixels, roughly 9 cm across) and small cysts. From slice 38 down the tumour replaces most of the "
-         "left kidney - on slices 44 and 49 the ground-truth 'kidney' is almost entirely tumour. The tumour's "
-         "border with the surrounding tissue is faint, Canny finds only parts of it, and the left kidney is "
-         "never filled in (slices 33-44, 'outline not closed'). On slice 49 only the tumour is left of the left "
-         "kidney; it is missed and a small region is kept on the right, where there is no kidney. The right "
-         "kidney is found on slices 33-44 but missed at its top (slices 22 and 27). This is the same failure as "
-         "case 12 in training: the method looks for a kidney-sized, closed outline, and a large tumour has "
-         "neither."),
+         "left kidney - on slices 44 and 49 the ground-truth 'kidney' is almost entirely tumour. On slices 33 and "
+         "38 Canny finds only parts of the tumour's faint border and the left kidney is never filled in "
+         "('outline not closed'). On slice 44 the round tumour is found and filled, but its centre lies further "
+         "to the side than any training kidney, so the rule filter rejects it; on slice 27 the left kidney's "
+         "region joined a neighbouring region and is rejected for the same reason ('outside the kidney zone'). "
+         "On slice 49 the tumour is missed and a region is kept on the right, where there is no kidney. The "
+         "right kidney is found on slices 27-44 but missed at its top (slice 22, a small tip). This is the same "
+         "failure as case 12 in training: the method expects a closed outline of usual size and position, and a "
+         "large tumour gives neither."),
 }
 
 
@@ -273,7 +278,8 @@ def figure_block_diagram(evaluation: dict, row: pd.Series, predictions: dict) ->
 
     blocks = [
         ("1  CT slice", "raw values\n(shown min to max)", evaluation["normalised"], None),
-        ("2  Phase 1", "contrast stretching to 0-255\nanisotropic diffusion\n(chosen by PSNR + CNR)",
+        ("2  Phase 1", f"contrast stretching to 0-255\nbilateral filter (range sigma {config.BILATERAL_SIGMA_COLOUR},\n"
+                       f"spatial sigma {config.BILATERAL_SIGMA_SPACE}; chosen by PSNR + CNR)",
          evaluation["enhanced"], None),
         ("3  Background removal", "one global threshold\nlargest blob, holes filled\nbody midline + back edge",
          evaluation["normalised"], "body"),
@@ -476,16 +482,22 @@ def write_failure_analysis(per_slice: pd.DataFrame, summary: pd.DataFrame, by_ke
                          f"{row['failure_cause'] or '-'} |")
         lines.append("")
 
-    global_rows = per_slice[(per_slice["algorithm"] == "global_threshold") & (per_slice["failure_cause"] != "")]
-    counts = global_rows["failure_cause"].value_counts()
+    global_rows = per_slice[per_slice["algorithm"] == "global_threshold"]
+    counts = global_rows[global_rows["failure_cause"] != ""]["failure_cause"].value_counts()
+    test_patients = []
+    for case_id, rows in global_rows[global_rows["split"] == "test"].groupby("case_id"):
+        causes = rows[rows["failure_cause"] != ""]["failure_cause"].value_counts()
+        detail = ", ".join(f"{cause} {count}" for cause, count in causes.items())
+        test_patients.append(f"case {case_id}: mean Dice {rows['dice'].mean():.2f}" + (f" ({detail})" if detail else ""))
     lines += ["## Global thresholding (algorithm A)", "",
               "One threshold puts liver, spleen, muscle and bowel wall on the same bright side as the kidney. "
-              f"A large opening (disk radius {config.GLOBAL_OPENING_RADIUS}) is needed to cut the kidney free, which "
+              f"An opening (disk radius {config.GLOBAL_OPENING_RADIUS}) is needed to cut the kidney free, which "
               "also erases small kidney tips. Where a patient has little fat around the kidneys, they lie directly "
               "against the back muscles and the spine: kidneys, muscles and spine then form one bright blob that "
               "the opening cannot split, and it is rejected as far too large for a kidney - so nothing is kept. "
-              "That is what happens on test cases 16 (all six slices) and 23 (five of six), and why algorithm A "
-              "generalises far worse than Canny. Its failures (Dice below the threshold), by primary cause: "
+              "Test case 16 is the clearest example. This is why algorithm A generalises worse than Canny.", "",
+              "Test patients: " + "; ".join(test_patients) + ".", "",
+              "All its failures (Dice below the threshold, training and test), by primary cause: "
               + ", ".join(f"{cause} {count}" for cause, count in counts.items()) + ".", ""]
     config.FAILURE_ANALYSIS_FILE.write_text("\n".join(lines), encoding="utf-8")
     print(f"    saved {config.FAILURE_ANALYSIS_FILE.relative_to(config.PROJECT_ROOT)}")

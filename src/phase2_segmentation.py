@@ -575,7 +575,7 @@ def explain_segmentation_failure(result: dict, ground_truth: np.ndarray, label_m
     Outputs:
         List of (category, explanation) pairs; the first is the primary reason.
         Categories: "nothing kept", "below the threshold", "removed by the opening",
-        "outline not closed", "wrong blob picked", "merged with a neighbour",
+        "outline not closed", "wrong blob picked", "outside the kidney zone",
         "false kidney", "leak", "lesion not captured", "under-segmented",
         "boundary disagreement".
     """
@@ -609,8 +609,8 @@ def explain_segmentation_failure(result: dict, ground_truth: np.ndarray, label_m
         elif predicted_side.any():
             reasons.append(("wrong blob picked", f"missed {name} kidney: another blob in the zone was picked"))
         else:
-            reasons.append(("merged with a neighbour",
-                            f"missed {name} kidney: merged with a neighbour, outside the size/position zone"))
+            reasons.append(("outside the kidney zone",
+                            f"missed {name} kidney: its region lies outside the learned position/size zone"))
     if reasons:
         return reasons
 
