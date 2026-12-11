@@ -38,7 +38,9 @@ KITS23_MASK_URL = "https://github.com/neheller/kits23/raw/main/dataset/case_{cas
 # =============================================================================
 # 2. DATA CONVENTIONS
 # =============================================================================
-CASE_IDS = list(range(12, 24))                  # cases 12..23 = 12 patients
+# The 12 KiTS23 patients used: 12, 16-23, 36, 37 and 38 (an earlier version used
+# 12-23; 13, 14 and 15 were replaced by 36, 37 and 38).
+CASE_IDS = [12, 16, 17, 18, 19, 20, 21, 22, 23, 36, 37, 38]
 
 # Slices per patient, spread evenly from the top to the bottom of the kidney.
 # 12 patients x 6 = 72 slices. Raising it gives more data but neighbouring

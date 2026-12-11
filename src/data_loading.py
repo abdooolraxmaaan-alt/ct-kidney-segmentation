@@ -2,7 +2,7 @@
 data_loading.py - getting KiTS23 data into the shape the pipeline needs.
 
 Steps (all called from scripts/step1_prepare_data.py):
-    1. download my 12 patients (cases 12-23)                   -> download_case
+    1. download my 12 patients (config.CASE_IDS)               -> download_case
     2. load each 3D CT volume (in Hounsfield Units) and its
        label volume, turned to the standard viewing orientation -> load_volume
     3. build the whole-kidney ground truth (labels 1 + 2 + 3)    -> make_whole_kidney_mask
@@ -279,7 +279,7 @@ def split_patients_train_test(case_ids: list[int] = config.CASE_IDS,
     which would inflate the results.
 
     Inputs:
-        case_ids: all my patient numbers (12-23).
+        case_ids: all my patient numbers (config.CASE_IDS, 12 patients).
         n_train:  how many go to training (8 -> 8/4 split, about 70/30).
         seed:     fixed random seed so the split is the same every run.
     Outputs:

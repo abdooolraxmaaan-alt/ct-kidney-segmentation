@@ -4,7 +4,7 @@ Step 1 - prepare the data.
 Run from the project folder:  .venv/bin/python scripts/step1_prepare_data.py
 
 What it does:
-    1. downloads KiTS23 cases 12-23 into data/raw/ (skips files already there)
+    1. downloads my 12 KiTS23 cases (config.CASE_IDS) into data/raw/ (skips files already there)
     2. for each patient: finds the slices that contain kidney (labels 1+2+3) and
        picks 6 evenly spaced slices, skipping the outer 10% at the top and bottom
     3. saves each slice to data/slices/case_000XX_slice_YYY.npz (format in README.md)
@@ -119,7 +119,7 @@ def save_overview_figure(summary: pd.DataFrame, output_path: Path) -> None:
 
 def main() -> None:
     # 1. Download (skips what is already there).
-    print("1) Downloading KiTS23 cases", config.CASE_IDS[0], "to", config.CASE_IDS[-1])
+    print("1) Downloading KiTS23 cases", config.CASE_IDS)
     for case_id in config.CASE_IDS:
         print(f"  case {case_id:05d}")
         data_loading.download_case(case_id)
