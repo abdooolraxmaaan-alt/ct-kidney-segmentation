@@ -84,14 +84,14 @@ def plot_contour_overlay(ax, display_image: np.ndarray, predicted_mask: np.ndarr
 
     Inputs:
         ax: a matplotlib Axes to draw on.
-        display_image: 2D uint8 windowed slice.
+        display_image: 2D uint8 normalised slice (0-255).
         predicted_mask: 2D boolean mask (red contour).
         ground_truth_mask: optional 2D boolean mask (green contour).
         title: text above the image (e.g. case, slice and Dice).
     Outputs:
         None (draws on ax).
     """
-    ax.imshow(display_image, cmap="gray")
+    ax.imshow(display_image, cmap="gray", vmin=0, vmax=255)
     if ground_truth_mask is not None and ground_truth_mask.any():
         ax.contour(ground_truth_mask, levels=[0.5], colors=config.GROUND_TRUTH_CONTOUR_COLOUR, linewidths=1.0)
     if predicted_mask.any():

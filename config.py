@@ -204,112 +204,102 @@ PHASE1_ALGORITHM_FOR_SEGMENTATION = "anisotropic_diffusion"
 # =============================================================================
 # 4. PHASE 2 - SEGMENTATION
 # =============================================================================
+# Two algorithms from two categories, each followed by my morphology and the
+# one-kidney-per-side rule filter:
+#   A "global_threshold": basic global thresholding (thresholding) - ONE threshold for the image
+#   B "canny":            Canny edge detection (edge-based)
 # Every "CHOSEN" value below was picked by scripts/step3_compare_segmentation.py on
-# the 8 TRAINING patients, using mean Dice (see SEGMENTATION_SELECTION_STATISTIC).
-
-# --- Which image the segmentation sees (CLAHE vs HE vs none, compared by Dice) ---
-# The Phase 1 chain up to the homomorphic filter, then a contrast step:
-# "clahe", "histeq" (global histogram equalisation) or "none". Chosen per strategy
-# by training Dice; the pipeline uses the one for FINAL_SEGMENTATION_STRATEGY.
-# CHOSEN (training mean Dice, each strategy at its best settings):
-#   multi-Otsu:      CLAHE 0.704 > none 0.699 > HE 0.590 (HE spreads every tissue over the
-#                    full range, so the brightest class is no longer "kidney + vessels").
-#   region growing:  HE 0.777 > CLAHE 0.632 > none 0.607. HE pushes the kidney into the top
-#                    grey levels (230-255) so it becomes one near-uniform bright region that
-#                    a seed can fill - even though HE had the WORST CNR in Phase 1.
-CONTRAST_FOR_STRATEGY = {"multi_otsu": "clahe", "region_growing": "histeq"}
-SEGMENTATION_CONTRAST_CANDIDATES = ["none", "clahe", "histeq"]
+# the 8 TRAINING patients (48 slices); the *_CANDIDATES lists are what it tries.
 
 # Mean Dice (not median) picks Phase 2 winners: a setting that fails completely on
-# some slices (Dice 0) must be penalised, and the mean does that. Dice is bounded
-# 0..1, so it cannot explode on a few slices the way CNR did.
+# some slices (Dice 0) must be penalised, and the mean does that.
 SEGMENTATION_SELECTION_STATISTIC = "mean"
 
-# --- Body, bone and spine landmarks (found in RAW HU) ---
-# Pixels above this HU are "inside the body" (air is about -1000 HU).
-BODY_HU_THRESHOLD = -500
-# Dense bone shell threshold. Training kidney: 0.8% of pixels > 300 HU, 0.01% > 400 HU,
-# so 400 never takes kidney. Lower = risk of labelling enhancing kidney as bone;
-# higher = thin bone shells are missed.
-BONE_HU_THRESHOLD = 400
-# Disk radius used to close small gaps in the bone shell before filling it.
-BONE_CLOSING_RADIUS = 2
-# Enclosed holes up to this size (pixels) are filled as bone: the spongy inside of a
-# vertebra (150-300 HU, kidney-like once windowed). Larger holes are left alone so a
-# ring of ribs + spine can never fill the whole abdomen.
-BONE_MAX_HOLE_AREA_PX = 3000
-# Bone is grown by this many pixels before being excluded, so its blurred border
-# (partial volume) is not mistaken for bright kidney either.
-BONE_EXCLUSION_MARGIN_PX = 2
-# Half-width of the band (fraction of body width) around the body's centre in which
-# the spine is searched. Wider = finds a spine bent off-centre, but risks a rib.
-SPINE_SEARCH_HALF_WIDTH_FRACTION = 0.12
+# --- Basic global thresholding: the iterative method ---
+# Start at the mean grey level, split the pixels into brighter / darker, move the
+# threshold to halfway between the two group means, repeat until it moves by less
+# than this many grey levels. Smaller = more iterations for the same answer.
+GLOBAL_THRESHOLD_TOLERANCE = 0.5
 
-# --- Strategy A: multi-Otsu thresholding ---
-# Number of intensity classes (3 or more). More classes = finer split of
-# tissue types, but each class becomes noisier and less stable.
-# CHOSEN: 3 (Dice 0.704 vs 0.674 for 4 and 0.641 for 5, CLAHE input). With more classes
-# the bright kidney cortex and the darker inner kidney are split into separate classes.
-MULTI_OTSU_CLASSES = 3
-# How many of the BRIGHTEST classes count as kidney candidates (1 = only the top class).
-# CHOSEN: 1. Taking 2 of 3 classes takes almost all soft tissue (liver, muscle, bowel).
-MULTI_OTSU_KIDNEY_CLASSES = 1
-MULTI_OTSU_CLASS_CANDIDATES = [3, 4, 5]
-MULTI_OTSU_KIDNEY_CLASS_CANDIDATES = [1, 2]
+# --- Background removal (preprocessing) and the zone anchor ---
+# The body = the bright side of one global threshold of the NORMALISED slice, largest
+# blob, holes filled. The kidney zones are anchored on the body's own geometry
+# (left-right midline, back edge, width) - no bone detection.
+# Before edge detection the body is eroded by this many pixels so the skin/air
+# border (the strongest edge in the slice) is not reported as an organ outline.
+BODY_EDGE_MARGIN_PX = 3
 
-# --- Strategy B: seeded region growing ---
-# A neighbour joins the region if |its grey level - region mean| < tolerance.
-# Bigger = region grows further (risk of leaking into liver/spleen/bowel);
-# smaller = region stops early (under-segmentation).
-# CHOSEN: 20 on the HE input (Dice 0.777; 30 -> 0.750, 10 -> 0.693, 50 -> 0.646 as leaks grow).
-REGION_GROW_TOLERANCE = 20
-REGION_GROW_TOLERANCE_CANDIDATES = [10, 20, 30, 40, 50]
-# Region size cap = largest training kidney x this factor. Reaching it means a leak.
-REGION_GROW_MAX_AREA_FACTOR = 1.5
-# Seed check: a seed is kidney-like if its grey level lies between these percentiles
-# of the training kidneys' grey levels. Narrower = stricter (more seeds moved/skipped).
-# CHOSEN: (40, 99). A high low-end pushes seeds onto the bright outer cortex instead of
-# the darker inner kidney; the cortex ring is grown and fill_holes completes the kidney.
-# Low end 10 -> Dice 0.548, 40 -> 0.777, 60 -> 0.763 (tolerance 20, HE input).
-KIDNEY_INTENSITY_PERCENTILES = (40, 99)
-KIDNEY_SEED_LOW_PERCENTILE_CANDIDATES = [10, 40, 60]
-# If a seed is not kidney-like, search this far around it (fraction of body width,
-# about 20-30 pixels) for one that is. Bigger = finds displaced kidneys but may
-# grab a neighbouring organ on slices with only one kidney.
-SEED_SEARCH_RADIUS_FRACTION = 0.07
+# --- Algorithm A: global thresholding of the Phase 1 output inside the body ---
+# Radius (pixels) of the disk used for OPENING the bright side: cuts the bridges that
+# join the kidney to liver, spleen, muscle or bowel. Bigger = cuts thicker bridges
+# but erodes thin kidney parts and loses small kidneys. 0 = no opening.
+# CHOSEN: 13 - training mean Dice 0.579 with the "largest" pick (9: 0.505, 17: 0.528,
+# 5: 0.421, none: 0.432).
+# It must be this big because one threshold leaves the kidney joined to muscle and
+# liver through thick bridges; the cost is that small kidney tips disappear.
+GLOBAL_OPENING_RADIUS = 13
+GLOBAL_OPENING_RADIUS_CANDIDATES = [0, 5, 9, 13, 17]
 
-# --- Rule filter (keeps one blob per side; replaced by the k-NN in Phase 3) ---
-# Learned position/size zones are widened by this fraction of their range on each end.
-# Bigger = accepts more unusual kidneys, but also more look-alike blobs.
-ZONE_MARGIN_FRACTION = 0.10
-SEGMENTATION_PRIORS_FILE = MODELS_DIR / "segmentation_priors.json"  # learned seeds, zones, intensity range
+# --- Algorithm B: Canny edge detection on the Phase 1 output inside the body ---
+# Sigma of Canny's own Gaussian smoothing (pixels). Bigger = only broader, stronger
+# edges (fewer broken outlines from noise, but small structures are lost).
+# CHOSEN at closing radius 28: 2.5 (best training mean Dice per sigma: 2: 0.788,
+# 2.5: 0.808, 3: 0.803, 3.5: 0.788).
+CANNY_SIGMA = 2.5
+# Hysteresis thresholds on the gradient magnitude (grey levels per pixel). An edge
+# starts where the gradient exceeds HIGH and is followed while it stays above LOW.
+# Higher = fewer, stronger edges (outlines may break); lower = more edges (more clutter).
+# CHOSEN at closing radius 28: 5 / 15 (best per pair: 3/9 0.784, 4/12 0.803, 5/15 0.808,
+# 6/18 0.791).
+CANNY_LOW_THRESHOLD = 5
+CANNY_HIGH_THRESHOLD = 15
+CANNY_SIGMA_CANDIDATES = [2, 2.5, 3, 3.5]
+CANNY_THRESHOLD_CANDIDATES = [(3, 9), (4, 12), (5, 15), (6, 18)]   # (low, high)
+# Each edge piece is closed with a disk of this radius, then filled. Must bridge the
+# gap in the kidney outline at the hilum (where the vessels enter). Bigger = bridges
+# wider gaps, but a long curved edge then fills a larger area that is not an organ.
+# RULE: the SMALLEST radius on the plateau, i.e. whose best training mean Dice is within
+# CANNY_CLOSING_PLATEAU_TOLERANCE of the best radius. Best per radius: 12: 0.725,
+# 20: 0.789, 28: 0.808, 36: 0.812, 44: 0.818. Larger radii gained about 0.01 Dice, well
+# within the spread between slices (std 0.22), while a bigger disk fills more of
+# whatever an edge piece curves around.
+# CHOSEN: 28. The other Canny settings are then tuned at this radius.
+CANNY_PIECE_CLOSING_RADIUS = 28
+CANNY_PIECE_CLOSING_RADIUS_CANDIDATES = [12, 20, 28, 36, 44]
+# A radius counts as "on the plateau" if its best training mean Dice is within this of
+# the best radius. Bigger = prefers smaller disks more strongly.
+CANNY_CLOSING_PLATEAU_TOLERANCE = 0.01
+# Opening of the filled regions (disk radius): cuts thin bridges between a kidney
+# region and a neighbour that was filled with it. 0 = no opening.
+# CHOSEN at closing radius 28: 9 (best per radius: none 0.788, 5: 0.800, 7: 0.801,
+# 9: 0.808, 11: 0.807, 13: 0.795, 17: 0.783).
+CANNY_OPENING_RADIUS = 9
+CANNY_OPENING_RADIUS_CANDIDATES = [0, 3, 5, 7, 9, 11, 13, 15, 17]
 
-# --- My own structuring elements (explicit numpy arrays built in phase2) ---
-# Radius (pixels) of the disk used for OPENING: cuts thin bridges that join kidney
-# to bowel, liver or spleen. Bigger = cuts more bridges but erodes thin kidney parts.
-# CHOSEN per strategy: multi-Otsu 2 (its blobs are already separate; a bigger disk
-# erodes the thin cortex rim), region growing 3 (cuts leaks along renal vessels;
-# 5 starts eating small kidneys: 0.741).
-OPENING_RADIUS_FOR_STRATEGY = {"multi_otsu": 2, "region_growing": 3}
-SE_OPENING_RADIUS_CANDIDATES = [2, 3, 5]
-# Radius of the disk used for CLOSING: fills small gaps along the kidney border.
-# Bigger = smoother border but may merge kidney with a touching organ.
-SE_CLOSING_RADIUS = 5
-# Size (rows, cols) of the vertical ellipse that matches the kidney's elongated
-# shape in axial slices. Used for the final smoothing opening.
-SE_KIDNEY_ELLIPSE_SIZE = (9, 5)
-
+# --- Both algorithms ---
+# Closing radius applied to the kept kidney blobs before hole filling (smooths small notches).
+FINAL_CLOSING_RADIUS = 3
 # Objects smaller than this (pixels) are removed as noise. The smallest training
-# kidney piece kept as ground truth is also this size.
+# kidney piece counted as ground truth is also this size.
 # Bigger = cleaner masks but very small kidney tips (top/bottom slices) are lost.
 MIN_OBJECT_AREA_PX = 100
 
-# Which strategy the final pipeline (src/pipeline.py) uses: "multi_otsu" or "region_growing".
-# CHOSEN: region growing (training mean Dice 0.777 vs 0.704 for multi-Otsu).
-FINAL_SEGMENTATION_STRATEGY = "region_growing"
-# The contrast step and opening radius the pipeline uses = the ones chosen for that strategy.
-SEGMENTATION_CONTRAST = CONTRAST_FOR_STRATEGY[FINAL_SEGMENTATION_STRATEGY]
-SE_OPENING_RADIUS = OPENING_RADIUS_FOR_STRATEGY[FINAL_SEGMENTATION_STRATEGY]
+# --- Rule filter (one kidney blob per side) ---
+# Learned position/size zones are widened by this fraction of their range on each end.
+# Bigger = accepts more unusual kidneys, but also more look-alike blobs.
+ZONE_MARGIN_FRACTION = 0.10
+# Which allowed blob is kept on each side: "largest" (biggest blob in the zone) or
+# "closest" (closest to the usual kidney position and size, in training standard deviations).
+# CHOSEN at closing radius 28: "largest" (Canny best: largest 0.808, closest 0.807 - a tie).
+RULE_FILTER_PICK = "largest"
+RULE_FILTER_PICK_CANDIDATES = ["largest", "closest"]
+SEGMENTATION_ZONES_FILE = MODELS_DIR / "kidney_zones.json"   # zones learned from training ground truth
+
+# Which algorithm the final pipeline uses: the one with the higher training mean Dice.
+# CHOSEN: Canny - training mean Dice 0.808 (median 0.914) vs global thresholding 0.579 (0.663).
+FINAL_SEGMENTATION_ALGORITHM = "canny"
+# Training mean Dice the final algorithm must reach (the group's quality gate).
+MIN_TRAINING_MEAN_DICE = 0.75
 
 # =============================================================================
 # 5. PHASE 3 - FEATURES AND k-NN CLASSIFIER
