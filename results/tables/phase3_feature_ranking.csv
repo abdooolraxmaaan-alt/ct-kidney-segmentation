@@ -1,0 +1,31 @@
+rank,feature,group,mean_tumour,mean_no_tumour,cohens_d,abs_cohens_d
+1,correlation_135,GLCM texture,0.7812,0.7063,0.7336,0.7336
+2,correlation_0,GLCM texture,0.8471,0.8002,0.6479,0.6479
+3,correlation_90,GLCM texture,0.8355,0.7783,0.6311,0.6311
+4,correlation_45,GLCM texture,0.7614,0.7007,0.5305,0.5305
+5,mean,grey-level statistics,203.0075,212.8639,-0.5187,0.5187
+6,homogeneity_135,GLCM texture,0.7517,0.7248,0.5098,0.5098
+7,contrast_135,GLCM texture,0.7345,0.8969,-0.4828,0.4828
+8,solidity,shape,0.9613,0.9679,-0.4768,0.4768
+9,homogeneity_90,GLCM texture,0.7867,0.7671,0.4297,0.4297
+10,contrast_90,GLCM texture,0.5497,0.637,-0.412,0.412
+11,contrast_0,GLCM texture,0.5182,0.6007,-0.3648,0.3648
+12,homogeneity_0,GLCM texture,0.7997,0.7832,0.345,0.345
+13,area,shape,3333.9211,2969.931,0.3003,0.3003
+14,kurtosis,grey-level statistics,0.8387,0.4479,0.2863,0.2863
+15,eccentricity,shape,0.5936,0.6232,-0.2195,0.2195
+16,contrast_45,GLCM texture,0.8188,0.8981,-0.2175,0.2175
+17,circularity,shape,0.8366,0.8471,-0.2096,0.2096
+18,homogeneity_45,GLCM texture,0.7391,0.7283,0.2065,0.2065
+19,skewness,grey-level statistics,-0.7325,-0.8269,0.2038,0.2038
+20,compactness,shape,1.2014,1.1873,0.1729,0.1729
+21,variance,grey-level statistics,132.3125,122.9208,0.1293,0.1293
+22,perimeter_area_ratio,shape,0.0758,0.0782,-0.1223,0.1223
+23,entropy_135,GLCM texture,3.8081,3.8467,-0.0622,0.0622
+24,energy_135,GLCM texture,0.3429,0.3389,0.0529,0.0529
+25,entropy_45,GLCM texture,3.8628,3.8384,0.0393,0.0393
+26,energy_90,GLCM texture,0.3578,0.3551,0.036,0.036
+27,entropy_90,GLCM texture,3.6655,3.6856,-0.0345,0.0345
+28,energy_45,GLCM texture,0.338,0.3393,-0.0174,0.0174
+29,entropy_0,GLCM texture,3.63,3.6398,-0.0165,0.0165
+30,energy_0,GLCM texture,0.3644,0.3634,0.0137,0.0137

@@ -325,6 +325,29 @@ def rows_for_label(table: pd.DataFrame, label: str) -> pd.DataFrame:
 # =============================================================================
 # 3. Feature ranking
 # =============================================================================
+def cohens_d(values_class_1: pd.Series, values_class_0: pd.Series) -> float:
+    """How far apart one feature's two classes are, in units of their pooled standard deviation.
+
+        d = (mean of class 1 - mean of class 0) / pooled standard deviation
+        pooled variance = ((n1 - 1) * variance1 + (n0 - 1) * variance0) / (n1 + n0 - 2)
+
+    |d| = 0.2 small, 0.5 medium, 0.8 large separation (Cohen's rule of thumb); the sign
+    says which class has the larger values. 0 if both classes are constant.
+
+    Inputs:
+        values_class_1, values_class_0: one feature's values for the two classes.
+    Outputs:
+        Cohen's d (float).
+    Reference:
+        Cohen, J. (1988). Statistical power analysis for the behavioral sciences
+        (2nd ed.). Lawrence Erlbaum.
+    """
+    n1, n0 = len(values_class_1), len(values_class_0)
+    variance1, variance0 = values_class_1.var(ddof=1), values_class_0.var(ddof=1)
+    pooled_std = np.sqrt(((n1 - 1) * variance1 + (n0 - 1) * variance0) / (n1 + n0 - 2))
+    return (values_class_1.mean() - values_class_0.mean()) / pooled_std if pooled_std > 0 else 0.0
+
+
 def rank_features_by_cohens_d(table: pd.DataFrame, label: str) -> pd.DataFrame:
     """Rank the features by how well each one alone separates the two classes of a label.
 
@@ -346,10 +369,7 @@ def rank_features_by_cohens_d(table: pd.DataFrame, label: str) -> pd.DataFrame:
     positives, negatives = table[table[label] == 1], table[table[label] == 0]
     rows = []
     for feature in FEATURE_COLUMNS:
-        n1, n0 = len(positives), len(negatives)
-        variance1, variance0 = positives[feature].var(ddof=1), negatives[feature].var(ddof=1)
-        pooled_std = np.sqrt(((n1 - 1) * variance1 + (n0 - 1) * variance0) / (n1 + n0 - 2))
-        d = (positives[feature].mean() - negatives[feature].mean()) / pooled_std if pooled_std > 0 else 0.0
+        d = cohens_d(positives[feature], negatives[feature])
         rows.append({"feature": feature, "descriptor_name": DESCRIPTOR_NAMES[feature],
                      f"mean_{label}_1": positives[feature].mean(), f"mean_{label}_0": negatives[feature].mean(),
                      "cohens_d": d, "abs_cohens_d": abs(d)})

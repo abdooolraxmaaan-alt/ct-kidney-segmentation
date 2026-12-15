@@ -360,6 +360,22 @@ FEATURE_TABLE_CSV = TABLES_DIR / "step4_features.csv"
 # scripts/phase3_make_rows.py: one row per image + the all-zero rows above (15 train / 5 test).
 SHARED_FEATURE_TABLE_CSV = TABLES_DIR / "phase3_shared_features.csv"
 
+# k-NN on the shared rows (scripts/phase3_train_classifier.py). Same k-NN settings as above
+# (KNN_K_CANDIDATES, KNN_WEIGHTS, KNN_METRIC, CV_FOLDS, CV_SCORING); k is chosen per target
+# by grouped CV on the training rows each run.
+#   has_kidney - my organ's label, the main target: all my rows, including the all-zero rows
+#   has_tumor  - my real rows only (kidney-mask features vs tumour)
+#   own_organ  - only when the input table also holds other members' rows: trained on every
+#                training row (target = has_kidney on kidney rows, has_tumor on tumour rows),
+#                tested on my test rows
+SHARED_KNN_MODEL_FILES = {"has_kidney": MODELS_DIR / "knn_has_kidney.joblib",
+                          "has_tumor": MODELS_DIR / "knn_has_tumor.joblib",
+                          "own_organ": MODELS_DIR / "knn_own_organ.joblib"}
+SHARED_CLASSIFICATION_RESULTS_CSV = TABLES_DIR / "phase3_classification_results.csv"
+SHARED_K_TUNING_CSV = TABLES_DIR / "phase3_k_tuning.csv"
+SHARED_FEATURE_RANKING_CSV = TABLES_DIR / "phase3_feature_ranking.csv"
+SHARED_CONFUSION_MATRICES_FIGURE = FIGURES_DIR / "phase3_confusion_matrices.png"
+
 # Pixel spacing (row_mm, col_mm) assumed when the input carries none (a PNG): the median
 # of the training slices (0.81 mm; range 0.66-0.86). Only the size features (mm, mm^2)
 # depend on it; the segmentation itself works in pixels and does not.
