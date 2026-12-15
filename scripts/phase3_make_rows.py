@@ -23,7 +23,8 @@ front-at-the-top view as mine, but mirrored left-right (patient's right on the i
 and numbers the slices from the other end (bottom of the body first). Mirroring the grey image
 and the mask just before make_row makes every column mean the same thing as in the other rows;
 without it the GLCM 45 and 135 degree columns would be swapped. Phases 1-2 still run in my
-orientation, so the masks themselves are unchanged.
+orientation, so the masks themselves are unchanged. The conversion is
+src/phase3_classification.shared_grey_and_mask, which the pipeline's Phase 3 uses too.
 
 The ground truth fills only the two label columns; it is never used to make the mask.
 
@@ -46,6 +47,7 @@ import pandas as pd  # noqa: E402
 
 import config  # noqa: E402
 from src import data_loading, pipeline  # noqa: E402
+from src import phase3_classification as phase3  # noqa: E402
 from src import shared_features as shared  # noqa: E402
 
 # Placeholder case and slice number for the all-zero rows: they are not real slices.
@@ -60,20 +62,6 @@ SHARED_IMAGE_ID = "case_{case:05d}_z{z:03d}"
 # =============================================================================
 # Converting my slices to the shared conventions
 # =============================================================================
-def to_shared_orientation(image: np.ndarray) -> np.ndarray:
-    """Mirror an image left-right: from my radiology view into the shared orientation.
-
-    Mine: patient's right on the image's left. Shared: patient's right on the image's right.
-    Front at the top in both, so only the columns are reversed.
-
-    Inputs:
-        image: 2D array in my orientation (grey image or mask).
-    Outputs:
-        The same image mirrored left-right (same shape and type).
-    """
-    return np.fliplr(image)
-
-
 def number_of_slices_in_volume(case_id: int) -> int:
     """Number of axial slices in one patient's volume, read from the file header only.
 
@@ -117,12 +105,12 @@ def real_image_row(slice_data: dict, split: str, n_slices: int) -> dict:
         dict with the 38 shared columns (shared_features.COLUMNS).
     """
     raw_values = slice_data["hu"]                          # raw scanner values, float32; no HU window applied
-    grey = shared.to_grey(raw_values)                      # whole slice -> 0-255, nothing else
     predicted_mask = pipeline.segment_kidney(raw_values)   # final Phase 2 mask (Canny), unchanged
 
-    # Into the shared orientation only now, after segmentation, so Phases 1-2 are untouched.
-    shared_grey = to_shared_orientation(grey)
-    shared_mask = to_shared_orientation(predicted_mask)
+    # The whole slice stretched to 0-255 (to_grey) and the mask, both mirrored into the shared
+    # orientation - only now, after segmentation, so Phases 1-2 are untouched. The pipeline's
+    # Phase 3 uses the same function, so its features are measured exactly like these rows.
+    shared_grey, shared_mask = phase3.shared_grey_and_mask(raw_values, predicted_mask)
 
     # Labels come from the ground truth (validation data), never from the prediction.
     # "Any pixel" does not depend on orientation, so the ground truth is not mirrored.

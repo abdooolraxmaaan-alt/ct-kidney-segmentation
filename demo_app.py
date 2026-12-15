@@ -14,8 +14,9 @@ Opens .npz slices, or the normalised PNGs in sample_test_images/ (the ground tru
 read from the matching *_mask.png). Shows:
     - the normalised slice, the Phase 1 output (bilateral filter), the predicted mask,
       and the overlay (thin outlines: red = predicted, green = ground truth)
-    - Dice and IoU for the slice, and the k-NN's Kidney and Tumor predictions
-    - the classifiers' test scores (accuracy, sensitivity, specificity, F1)
+    - Dice and IoU for the slice, and the k-NN's has_kidney and has_tumor predictions
+      (with the ground truth when the file has it)
+    - the k-NN's test scores (accuracy, sensitivity, specificity, F1, ROC AUC)
 
 Needs Tkinter (part of the standard Python installer on Windows and python.org macOS;
 Homebrew Python: brew install python-tk@3.14; Ubuntu: sudo apt install python3-tk).
@@ -64,7 +65,7 @@ def read_slice_file(path: Path) -> dict:
 
     Outputs:
         {"image": 2D array for the pipeline, "ground_truth": bool mask or None,
-         "has_tumour": True/False or None (unknown), "pixel_spacing": (row_mm, col_mm) or None,
+         "has_tumor": True/False or None (unknown; tumour or cyst, KiTS labels >= 2),
          "case_id", "slice_index" (None if unknown)}
     """
     if path.suffix.lower() == ".npz":
@@ -72,8 +73,8 @@ def read_slice_file(path: Path) -> dict:
             return {
                 "image": data["hu"].astype(np.float32),
                 "ground_truth": data["kidney_mask"].astype(bool) if "kidney_mask" in data.files else None,
-                "has_tumour": bool((data["label_map"] == config.TUMOUR_LABEL).any()) if "label_map" in data.files else None,
-                "pixel_spacing": tuple(float(v) for v in data["pixel_spacing"]) if "pixel_spacing" in data.files else None,
+                # Same rule as the has_tumor label: any tumour (2) or cyst (3) pixel.
+                "has_tumor": bool((data["label_map"] >= config.TUMOUR_LABEL).any()) if "label_map" in data.files else None,
                 "case_id": int(data["case_id"]) if "case_id" in data.files else None,
                 "slice_index": int(data["slice_index"]) if "slice_index" in data.files else None,
             }
@@ -83,20 +84,20 @@ def read_slice_file(path: Path) -> dict:
     return {
         "image": read_image(path),
         "ground_truth": read_image(mask_path) > 127 if mask_path.exists() else None,
-        "has_tumour": None,
-        "pixel_spacing": None,
+        "has_tumor": None,
         "case_id": int(numbers.group(1)) if numbers else None,
         "slice_index": int(numbers.group(2)) if numbers else None,
     }
 
 
 def load_classifier_test_scores() -> pd.DataFrame | None:
-    """The k-NN test scores per label, from results/tables (None if step 4 has not been run)."""
-    table_path = config.TABLES_DIR / "step4_classification_results.csv"
+    """The k-NN test scores per label, from results/tables (None if
+    scripts/phase3_train_classifier.py has not been run)."""
+    table_path = config.SHARED_CLASSIFICATION_RESULTS_CSV
     if not table_path.exists():
         return None
     table = pd.read_csv(table_path)
-    return table[table["evaluation"] == "test"].set_index("label")
+    return table[table["evaluation"] == "test"].set_index("target")
 
 
 class KidneyDemoApp:
@@ -200,7 +201,7 @@ class KidneyDemoApp:
         try:
             slice_data = read_slice_file(path)
             start = time.perf_counter()
-            details = segment_kidney_with_details(slice_data["image"], slice_data["pixel_spacing"])
+            details = segment_kidney_with_details(slice_data["image"])
             runtime = time.perf_counter() - start
         except Exception as error:  # show the problem instead of closing the app
             messagebox.showerror("Could not process the slice", str(error))
@@ -243,24 +244,26 @@ class KidneyDemoApp:
             lines += ["(no ground truth for this file:", " Dice and IoU not available)", ""]
 
         predictions = details["predictions"]
+        kidney_truth = None if truth is None else bool(truth.any())
+        truths = {"has_kidney": kidney_truth, "has_tumor": slice_data["has_tumor"]}
         lines.append("Classification (k-NN, this slice)")
         if predictions:
-            lines.append(f"  Kidney  {YES_NO[predictions['Kidney']]}")
-            tumour_truth = slice_data["has_tumour"]
-            truth_text = "" if tumour_truth is None else f"   (truth: {YES_NO[int(tumour_truth)]})"
-            lines.append(f"  Tumor   {YES_NO[predictions['Tumor']]}{truth_text}")
+            for label, predicted in predictions.items():
+                truth_text = "" if truths[label] is None else f"   (truth: {YES_NO[int(truths[label])]})"
+                lines.append(f"  {label:10s} {YES_NO[predicted]:3s}{truth_text}")
         else:
-            lines.append("  (models not found: run scripts/step4_train_classifier.py)")
-        if slice_data["pixel_spacing"] is None:
-            lines.append(f"  (PNG: typical pixel size {config.DEFAULT_PIXEL_SPACING_MM[0]} mm used)")
+            lines.append("  (models not found: run scripts/phase3_train_classifier.py)")
         lines += ["", "Pipeline: contrast stretching", "  -> bilateral filter -> Canny",
-                  "  -> my morphology -> rule filter", "  -> 19 features -> k-NN", f"Time:     {runtime:.2f} s", ""]
+                  "  -> my morphology -> rule filter", "  -> 30 shared features -> k-NN",
+                  f"Time:     {runtime:.2f} s", ""]
 
         if self.classifier_scores is not None:
-            lines.append("k-NN on the test set")
-            lines.append("          acc   sens  spec  F1")
+            k = int(self.classifier_scores["n_neighbors"].iloc[0])
+            lines.append(f"k-NN (k = {k}) on the test set")
+            lines.append("             acc  sens spec  F1   AUC")
             for label, row in self.classifier_scores.iterrows():
-                lines.append(f"  {label:7s} {row['accuracy']:.2f}  {row['recall']:.2f}  {row['specificity']:.2f}  {row['f1']:.2f}")
+                lines.append(f"  {label:10s} {row['accuracy']:.2f} {row['sensitivity']:.2f} {row['specificity']:.2f} "
+                             f"{row['f1']:.2f} {row['roc_auc']:.2f}")
         return "\n".join(lines)
 
 

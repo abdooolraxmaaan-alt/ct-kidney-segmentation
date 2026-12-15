@@ -9,7 +9,8 @@ Run from the project folder:  .venv/bin/python scripts/step5_evaluate_test_set.p
        for every slice below config.FAILURE_DICE_THRESHOLD; the final pipeline
        (src.pipeline.segment_kidney_with_details) is also timed on the test slices
     2. tables: per slice, per patient, mean / median / std per algorithm and split, and
-       one summary of every phase (Phase 1 from step 2, Phase 3 from step 4)
+       one summary of every phase (Phase 1 from step 2, Phase 3 from
+       scripts/phase3_train_classifier.py)
     3. figures: pipeline block diagram, best / median / worst test slices, Dice per
        patient, one figure per failure cause, and the two hardest patients (12 and 37)
     4. results/failure_analysis.md
@@ -198,19 +199,19 @@ def evaluate_slice(job: tuple[dict, dict]) -> dict:
 def time_final_pipeline(evaluations: list[dict]) -> pd.DataFrame:
     """Run src.pipeline.segment_kidney_with_details (what other programs call) on each slice, timed.
 
-    Also checks that it gives exactly the mask evaluated here, and records its Kidney and
-    Tumor predictions.
+    Also checks that it gives exactly the mask evaluated here, and records its has_kidney
+    and has_tumor predictions.
     """
     rows = []
     for evaluation in evaluations:
         slice_data = evaluation["slice"]
         start = time.perf_counter()
-        details = segment_kidney_with_details(slice_data["hu"], slice_data["pixel_spacing"])
+        details = segment_kidney_with_details(slice_data["hu"])
         rows.append({"case_id": slice_data["case_id"], "slice_index": slice_data["slice_index"],
                      "runtime_s": time.perf_counter() - start,
                      "same_mask_as_evaluation": bool(np.array_equal(details["mask"], evaluation["results"][FINAL]["final"])),
-                     "predicted_kidney": details["predictions"].get("Kidney"),
-                     "predicted_tumor": details["predictions"].get("Tumor")})
+                     "predicted_has_kidney": details["predictions"].get("has_kidney"),
+                     "predicted_has_tumor": details["predictions"].get("has_tumor")})
     return pd.DataFrame(rows)
 
 
@@ -238,7 +239,8 @@ def summary_table(per_slice: pd.DataFrame) -> pd.DataFrame:
 
 
 def results_summary(segmentation: pd.DataFrame, runtimes: pd.DataFrame) -> pd.DataFrame:
-    """Every phase in one table: Phase 1 (step 2), Phase 2 (here), Phase 3 (step 4), runtime."""
+    """Every phase in one table: Phase 1 (step 2), Phase 2 (here), Phase 3 (k-NN on the shared
+    features, scripts/phase3_train_classifier.py), runtime."""
     rows = []
     phase1 = pd.read_csv(config.TABLES_DIR / "step2_phase1_comparison.csv")
     for algorithm in ["normalised_input", config.PHASE1_ALGORITHM_FOR_SEGMENTATION]:
@@ -252,13 +254,15 @@ def results_summary(segmentation: pd.DataFrame, runtimes: pd.DataFrame) -> pd.Da
         for metric in ("dice", "iou"):
             rows.append({"phase": "2 segmentation", "item": f"{row['algorithm']}: {metric.upper()}", "split": row["split"],
                          "mean": row[f"{metric}_mean"], "median": row[f"{metric}_median"], "std": row[f"{metric}_std"]})
-    phase3 = pd.read_csv(config.TABLES_DIR / "step4_classification_results.csv")
+    phase3 = pd.read_csv(config.SHARED_CLASSIFICATION_RESULTS_CSV)
     for _, row in phase3.iterrows():
         split = "train (cross-validation)" if row["evaluation"].startswith("cross") else "test"
-        for metric, name in [("accuracy", "accuracy"), ("recall", "sensitivity"), ("specificity", "specificity"),
-                             ("f1", "F1")]:
-            rows.append({"phase": "3 classification", "item": f"{row['label']} k-NN (k = {row['k']}): {name}",
-                         "split": split, "mean": row[metric], "median": np.nan, "std": np.nan})
+        for metric, name in [("accuracy", "accuracy"), ("sensitivity", "sensitivity"), ("specificity", "specificity"),
+                             ("precision", "precision"), ("f1", "F1"), ("roc_auc", "ROC AUC")]:
+            if pd.notna(row[metric]):   # ROC AUC is computed on the test rows only
+                rows.append({"phase": "3 classification",
+                             "item": f"{row['target']} k-NN (k = {row['n_neighbors']}): {name}",
+                             "split": split, "mean": row[metric], "median": np.nan, "std": np.nan})
     if not runtimes.empty:
         rows.append({"phase": "pipeline", "item": "runtime per slice (s)", "split": "test",
                      "mean": runtimes["runtime_s"].mean(), "median": runtimes["runtime_s"].median(),
@@ -289,7 +293,8 @@ def figure_block_diagram(evaluation: dict, row: pd.Series, predictions: dict) ->
                           f"opening (disk r {config.CANNY_OPENING_RADIUS})", final["candidates"], None),
         ("6  Output", f"one kidney per side (zones)\nred = mine, green = truth\nDice {row['dice']:.2f}",
          evaluation["normalised"], "overlay"),
-        ("7  Phase 3", f"19 features -> k-NN\nKidney: {yes_no('Kidney')}   Tumor: {yes_no('Tumor')}",
+        ("7  Phase 3", f"30 shared features -> k-NN\nhas_kidney: {yes_no('has_kidney')}\n"
+                       f"has_tumor: {yes_no('has_tumor')}",
          evaluation["normalised"], "mask"),
     ]
     figure, axes = plt.subplots(1, len(blocks), figsize=(3.6 * len(blocks), 5.8))
@@ -542,8 +547,8 @@ For each slice `case_XXXXX_slice_YYY`:
 - `_mask.png` - the ground-truth kidney mask: 255 = kidney (KiTS labels 1+2+3), 0 = not kidney.
 
 PNGs from other sources may be scaled differently (another window, another grey-level range,
-other software) and can give different results. The PNG has no pixel spacing, so the size
-features use a typical spacing ({config.DEFAULT_PIXEL_SPACING_MM[0]} mm); the mask itself does not depend on it.
+other software) and can give different results. The Phase 3 features of a PNG are measured on its
+8-bit grey levels, so they can differ by a few percent from those of the `.npz` (the mask is the same).
 
 Orientation: standard radiology view (patient's front at the top, patient's right on the image left).
 
@@ -569,7 +574,7 @@ the original volumes without changing their values; the PNGs are derived from th
 def main() -> None:
     zones = seg.load_zones()
     print(f"Final pipeline: Phase 1 {config.PHASE1_ALGORITHM_FOR_SEGMENTATION}, Phase 2 {FINAL} "
-          f"(compared with global thresholding), Phase 3 k-NN for {', '.join(config.LABELS)}")
+          f"(compared with global thresholding), Phase 3 k-NN on the shared features for has_kidney and has_tumor")
     jobs, have_training_data = [], True
     for split in ("train", "test"):
         try:
@@ -607,8 +612,8 @@ def main() -> None:
     median_row = test_rows.sort_values("dice").iloc[len(test_rows) // 2]
     median_key = (median_row["case_id"], median_row["slice_index"])
     pipeline_predictions = runtimes.set_index(["case_id", "slice_index"]).loc[median_key]
-    predictions = {label: int(pipeline_predictions[column]) for label, column in
-                   [("Kidney", "predicted_kidney"), ("Tumor", "predicted_tumor")] if pd.notna(pipeline_predictions[column])}
+    predictions = {label: int(pipeline_predictions[f"predicted_{label}"]) for label in ("has_kidney", "has_tumor")
+                   if pd.notna(pipeline_predictions[f"predicted_{label}"])}
     figure_block_diagram(by_key[median_key], median_row, predictions)
     figure_results_panel(test_rows, by_key)
     figure_dice_per_patient(per_slice)

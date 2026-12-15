@@ -1,7 +1,7 @@
 # Classical kidney segmentation in abdominal CT (KiTS23)
 
 Segments both kidneys in abdominal CT slices with classical image processing — contrast stretching,
-a bilateral filter, Canny edge detection and morphology — then describes each slice with 19 shape,
+a bilateral filter, Canny edge detection and morphology — then describes each slice with 30 shape,
 texture and grey-level features and classifies it with k-NN. No deep learning, and no Hounsfield-unit
 windows or thresholds: every step works from the image's own grey levels.
 **Test Dice 0.732 (median 0.894)** on patients never used for any design decision.
@@ -23,7 +23,8 @@ Developed during my BSc in Computer Science as my component of a team medical-im
    compared against basic global thresholding.
 5. **Selection:** a rule learned from training data keeps at most one region per side, inside the usual
    kidney position and size; closing and hole filling finish the mask.
-6. **Phase 3, classification:** 19 features of the mask → k-NN predictions for *Kidney* and *Tumor*.
+6. **Phase 3, classification:** 30 features of the mask (a feature function shared with my team) →
+   k-NN predictions for *has_kidney* and *has_tumor*.
 
 ## Results
 
@@ -35,13 +36,14 @@ chosen on training patients only; the test set was scored once, after everything
 | **Dice**, final method (Canny) | 0.803 (median 0.900) | **0.732 (median 0.894)** |
 | **IoU**, final method | 0.709 (median 0.818) | **0.648 (median 0.808)** |
 | Dice, comparison method (global thresholding) | 0.643 (median 0.807) | 0.482 (median 0.523) |
-| **Kidney k-NN** accuracy / sensitivity / specificity / F1 | 1.00 / 1.00 / 1.00 / 1.00 ¹ | 0.966 / 0.958 / 1.00 / 0.979 ² |
-| **Tumor k-NN** accuracy / sensitivity / specificity / F1 | 0.604 / 0.167 / 0.867 / 0.240 ¹ | 0.583 / 0.375 / 0.688 / 0.375 |
+| **has_kidney k-NN** (k = 7) accuracy / sensitivity / specificity / precision / F1 | 1.00 / 1.00 / 1.00 / 1.00 / 1.00 ¹ | 0.966 / 0.958 / 1.00 / 1.00 / 0.979 ² (ROC AUC 0.979) |
+| **has_tumor k-NN** (k = 7) accuracy / sensitivity / specificity / precision / F1 | 0.625 / 0.368 / 0.793 / 0.538 / 0.438 ¹ | 0.750 / 0.556 / 0.867 / 0.714 / 0.625 ³ (ROC AUC 0.733) |
 | Runtime | | about 0.35 s per slice (Apple-silicon Mac) |
 
-¹ 5-fold cross-validation grouped by patient. ² The Kidney label is trivially separated: its negatives are
+¹ 5-fold cross-validation grouped by patient. ² has_kidney is trivially separated: its negatives are
 all-zero feature rows standing for images without a kidney (15 in training, 5 in test); the one miss is a
-test slice whose segmentation came out empty.
+test slice whose segmentation came out empty. ³ has_tumor = tumour or cyst on the slice, real images only;
+only 9 of the 24 test slices are positive, so the test scores are noisy (cross-validated F1 is 0.44).
 One patient in each split has a very large kidney tumour (cases 12 and 37) and accounts for most of the
 errors; without them the mean Dice is 0.843 (training) and 0.827 (test) — see
 [Limitations](#limitations-and-failure-cases). All numbers: [`results/tables/final_results_summary.csv`](results/tables/final_results_summary.csv).
@@ -60,7 +62,8 @@ python3.14 -m venv .venv                       # Python 3.12, 3.13 or 3.14
 ![Demo app on a test slice](results/figures/demo_app_screenshot.png)
 
 The demo app shows the normalised slice, the Phase 1 output, the predicted mask and a thin-outline overlay,
-with Dice, IoU and the k-NN's Kidney and Tumor predictions. **Open slice** / **Open folder** load `.npz`
+with Dice, IoU and the k-NN's has_kidney and has_tumor predictions next to the ground truth, and the k-NN's
+test scores. **Open slice** / **Open folder** load `.npz`
 slices or the normalised PNGs; **Previous** / **Next** step through a folder. It needs Tkinter, which comes
 with the python.org installers; Homebrew Python needs `brew install python-tk@3.14`, Ubuntu `sudo apt install python3-tk`.
 
@@ -81,13 +84,16 @@ with np.load("sample_test_images/case_00019_slice_046.npz") as f:
 mask = segment_kidney(raw_slice)                  # 2D bool array, True = kidney
 mask = segment_kidney("sample_test_images/case_00019_slice_046.png")   # same mask from the normalised PNG
 details = segment_kidney_with_details(raw_slice)  # {"mask", "normalised", "enhanced", "features", "predictions"}
+details["predictions"]                            # {"has_kidney": 0/1, "has_tumor": 0/1}
 ```
 - Input: one axial slice in standard radiology orientation (patient's front at the top, patient's right on
   the image's left) — the raw values of an `.npz` slice, one of the normalised PNGs in `sample_test_images/`,
   or a path to either. Both give the same mask, because the PNGs were saved right after the pipeline's
   first step (contrast stretching). **PNGs from other sources may be scaled differently and give different
   results.** Run from the project folder, or add it to `sys.path`.
-- Needs `models/kidney_zones.json`, `models/knn_kidney.joblib` and `models/knn_tumor.joblib` (included).
+- `segment_kidney` needs `models/kidney_zones.json`; `segment_kidney_with_details` also uses
+  `models/knn_has_kidney.joblib` and `models/knn_has_tumor.joblib` (all included). For a PNG, the 30
+  features are measured on its 8-bit grey levels and can differ by a few percent from the `.npz`'s.
 - `.npz` slice files hold `hu` (int16 raw CT values), `kidney_mask` (uint8, KiTS labels 1+2+3), `label_map`
   (KiTS labels 0–3), `pixel_spacing` (row_mm, col_mm), `case_id` and `slice_index`.
 
@@ -99,18 +105,22 @@ details = segment_kidney_with_details(raw_slice)  # {"mask", "normalised", "enha
 This downloads KiTS23 cases 12, 16–23 and 36–38 (about 0.7 GB: CT volumes from the
 [KiTS23 Hugging Face mirror](https://huggingface.co/datasets/neheller/KiTS-Challenge-Imaging),
 masks from the [official kits23 repository](https://github.com/neheller/kits23)) into `data/raw/`,
-then runs all five steps in under 10 minutes on a 12-core Mac. Results are identical on Python 3.12 and 3.14.
+then runs all six steps in under 10 minutes on a 12-core Mac. Results were identical on Python 3.12 and 3.14
+(the classifier comparison, added later, has been run on 3.14).
 
 | Step | Script | What it does |
 |---|---|---|
 | 1 | `scripts/step1_prepare_data.py` | 6 axial slices per patient across each kidney (skipping the outer 10%), 8/4 split by patient |
 | 2 | `scripts/step2_compare_enhancement.py` | normalisation check; tunes and compares six enhancement algorithms (PSNR, CNR) and applies the choice rule |
 | 3 | `scripts/step3_compare_segmentation.py` | background removal, kidney zones; tunes and compares global thresholding and Canny (Dice, IoU) |
-| 4 | `scripts/step4_train_classifier.py` | 19 features per image, feature table, feature ranking, two k-NN models (grouped cross-validation, test) |
-| 5 | `scripts/step5_evaluate_test_set.py` | final evaluation, failure analysis, test-image export |
+| 4 | `scripts/phase3_make_rows.py` | the feature table: 30 shared features per image + 20 all-zero rows |
+| 5 | `scripts/phase3_train_classifier.py` | nine classifiers compared (grouped cross-validation, test), k-NN models for has_kidney and has_tumor, feature importance |
+| 6 | `scripts/step5_evaluate_test_set.py` | final evaluation, failure analysis, test-image export |
 
 Python 3.12, 3.13 or 3.14 on macOS, Windows or Linux. `requirements.txt` pins exact library versions so
-every computer gets the same numbers (Python 3.11 is not supported: numpy 2.5 and scipy 1.18 need 3.12+).
+every computer gets the same numbers — numpy, SciPy, scikit-image, OpenCV, scikit-learn, nibabel,
+matplotlib, pandas and seaborn (seaborn draws the classifier-comparison plots). Python 3.11 is not
+supported: numpy 2.5 and scipy 1.18 need 3.12+.
 
 ## Project structure
 
@@ -120,12 +130,13 @@ src/
   data_loading.py          download, orientation, slice selection, patient split
   phase1_enhancement.py    contrast stretching; HE, CLAHE, bilateral, median, Gaussian low-pass, homomorphic; DFT
   phase2_segmentation.py   background removal, structuring elements, morphology, global thresholding, Canny, rule filter
-  phase3_classification.py 19 features (shape, GLCM, grey-level moments), feature table, ranking, k-NN
-  metrics.py               PSNR, CNR, edge strength, Dice, IoU, confusion matrix, accuracy/sensitivity/specificity/F1
+  phase3_classification.py the 30 features of one image (shared orientation), k-NN predictions, Cohen's d
+  shared_features.py       the shared feature function (written by a teammate, used unchanged)
+  metrics.py               PSNR, CNR, edge strength, Dice, IoU
   pipeline.py              segment_kidney() and segment_kidney_with_details()
-scripts/                   steps 1-5 and run_all.py
+scripts/                   steps 1-3, the two Phase 3 scripts, step 5 and run_all.py
 demo_app.py                desktop demo (Tkinter)
-models/                    learned kidney zones; the two trained k-NN models (with their standardisers)
+models/                    learned kidney zones; the two trained k-NN models (with their preprocessing)
 results/                   every figure and table, and failure_analysis.md
 sample_test_images/        the 24 test slices (.npz + normalised PNG + mask PNG) - KiTS23 data, CC BY-NC-SA 4.0
 ```
@@ -160,15 +171,29 @@ Both are cleaned with hand-built disk structuring elements; a rule learned from 
 most one region per side, inside the usual kidney position and size, and closing + hole filling finish the
 mask. Canny won (training Dice 0.803 vs 0.643). Scored with Dice (Dice, 1945) and IoU (Jaccard, 1912).
 
-**Phase 3 — classification.** Each slice is described by 19 features of its final mask: 10 shape
-descriptors (area, perimeter, compactness, perimeter-to-area ratio, major and minor axis, diameter,
-solidity, extent of the basic rectangle, number of connected components), 5 GLCM texture descriptors at
-0°/45°/90°/135° counted only inside the mask (contrast, correlation, energy, homogeneity, entropy;
-Haralick et al., 1973) and 4 grey-level moments (mean, variance, skewness, kurtosis). Texture and grey
-levels come from the normalised slice, because the Phase 1 smoothing flattens texture. The feature table has one row
-per image plus 20 all-zero rows for images without a kidney. Features are standardised and classified with
-k-NN (Cover & Hart, 1967); k is tuned by 5-fold cross-validation grouped by patient (Kohavi, 1995), for two
-labels: *Kidney* and *Tumor*. Features are ranked on the Tumor label by |Cohen's d| (Cohen, 1988).
+**Phase 3 — classification.** Each slice is described by 30 features of its final mask, measured by a
+feature function shared with my team: it was written by a teammate, Suhail
+([github.com/suhaill7](https://github.com/suhaill7)), and is used unchanged (`src/shared_features.py`) so
+that every feature column means the same thing in every team member's table. The features are 6 shape
+descriptors in pixels (area, perimeter-to-area ratio, compactness, circularity, eccentricity, solidity),
+20 GLCM texture values — energy, contrast, homogeneity, correlation and entropy at 0°, 45°, 90° and 135°,
+32 grey levels, distance 1, counting only pixel pairs with both pixels inside the mask (Haralick et al.,
+1973) — and 4 grey-level statistics (mean, variance, skewness, kurtosis). They are measured on the whole
+slice stretched to 0–255 between its own 0.5th and 99.5th percentiles (no Hounsfield-unit window), with
+the slice and mask mirrored left–right into the team's shared orientation; two kidneys are measured
+separately and averaged, and an empty mask gives all zeros. The feature table has one row per image plus
+20 all-zero rows for images without a kidney (15 training, 5 test).
+
+The classification follows an example classification notebook step by step, adapted to this table:
+median imputation and standardisation fitted on the training rows only, then nine classifiers with the
+notebook's settings — a majority-class baseline, logistic regression, k-NN, an SVM, a decision tree, a
+random forest, extra trees, Gaussian naive Bayes and histogram gradient boosting — each scored with 5-fold
+cross-validation grouped by patient (Kohavi, 1995) and once on the test set. Train and test come from the
+patient split, not a random split. **My classifier is k-NN with k = 7** (Cover & Hart, 1967), fixed in
+advance; the other eight are a comparison, and no model is picked by its test score. Two labels:
+*has_kidney* (the main target, all rows) and *has_tumor* (tumour or cyst on the slice, real images only).
+Features are ranked by Random Forest importance (Breiman, 2001) on has_tumor, with |Cohen's d| (Cohen,
+1988) alongside.
 
 ## Key findings
 
@@ -184,9 +209,12 @@ labels: *Kidney* and *Tumor*. Features are ranked on the Tumor label by |Cohen's
   and nothing is kept (test Dice 0.482 overall vs 0.732 for Canny).
 - **Large tumours are the main failure.** Slices with tumour or cyst score 0.72 (training) and 0.55 (test)
   against 0.86 and 0.84 without; a kidney with a tumour of 8–9 cm has neither a kidney-sized nor a closed outline.
-- **The Kidney label is easy; the Tumor label is not.** No single feature separates tumour slices well
-  (largest |Cohen's d| about 0.6: higher kurtosis, lower solidity and extent), and the Tumor k-NN has
-  cross-validated sensitivity 0.17.
+- **has_kidney is easy; has_tumor is not.** All eight real classifiers score the same on has_kidney,
+  because the all-zero rows separate trivially. On has_tumor, k-NN's cross-validated sensitivity is 0.37
+  (F1 0.44); the tree-based classifiers do a little better in cross-validation (decision tree F1 0.59) but
+  none is reliable. GLCM correlation is the strongest single feature (|Cohen's d| 0.73 at 135°, also the
+  Random Forest's top feature); GLCM energy and entropy carry almost nothing. Full comparison:
+  [`results/tables/phase3_classifier_comparison.csv`](results/tables/phase3_classifier_comparison.csv).
 
 ## Limitations and failure cases
 
@@ -223,6 +251,7 @@ derived from them, and all stay under that licence.
 
 ## References
 
+- Breiman, L. (2001). Random forests. *Machine Learning, 45*(1), 5–32.
 - Bushberg, J. T., Seibert, J. A., Leidholdt, E. M., & Boone, J. M. (2012). *The essential physics of medical imaging* (3rd ed.). Lippincott Williams & Wilkins.
 - Canny, J. (1986). A computational approach to edge detection. *IEEE Transactions on Pattern Analysis and Machine Intelligence, 8*(6), 679–698.
 - Cohen, J. (1988). *Statistical power analysis for the behavioral sciences* (2nd ed.). Lawrence Erlbaum.

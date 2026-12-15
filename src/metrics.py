@@ -4,7 +4,7 @@ metrics.py - every number used to judge the pipeline.
     Phase 1: psnr, cnr (+ make_background_ring to define CNR's background),
              edge_strength_on_boundary (does a filter blur the kidney edge?)
     Phase 2: dice_coefficient, iou_score
-    Phase 3: binary_classification_scores, binary_confusion_matrix
+    Phase 3: scored with scikit-learn's metrics in scripts/phase3_train_classifier.py
 
 Textbook references ("Textbook: Ch. N") are to Gonzalez, R. C., & Woods, R. E. (2018).
 Digital image processing (4th ed., US edition). Pearson.
@@ -156,51 +156,3 @@ def iou_score(predicted_mask: np.ndarray, ground_truth_mask: np.ndarray) -> floa
         return 1.0
     overlap = np.logical_and(predicted, truth).sum()
     return float(overlap / union)
-
-
-def binary_confusion_matrix(y_true: np.ndarray, y_pred: np.ndarray) -> np.ndarray:
-    """2x2 confusion matrix for kidney (1) vs not-kidney (0).
-
-    Inputs:
-        y_true, y_pred: 1D arrays of 0/1 labels.
-    Outputs:
-        [[TN, FP], [FN, TP]] as a 2x2 int array.
-    Textbook: Ch. 13 (Image Pattern Classification) - evaluating a classifier.
-    """
-    y_true, y_pred = np.asarray(y_true).astype(int), np.asarray(y_pred).astype(int)
-    true_negatives = int(np.sum((y_true == 0) & (y_pred == 0)))
-    false_positives = int(np.sum((y_true == 0) & (y_pred == 1)))
-    false_negatives = int(np.sum((y_true == 1) & (y_pred == 0)))
-    true_positives = int(np.sum((y_true == 1) & (y_pred == 1)))
-    return np.array([[true_negatives, false_positives], [false_negatives, true_positives]])
-
-
-def binary_classification_scores(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
-    """Accuracy, recall (sensitivity), specificity, precision and F1 from the confusion matrix.
-
-    Inputs:
-        y_true, y_pred: 1D arrays of 0/1 labels.
-    Outputs:
-        dict with "accuracy", "recall" (= sensitivity), "specificity", "precision", "f1"
-        and the four confusion-matrix counts.
-        accuracy = (TP+TN)/all; recall = TP/(TP+FN); specificity = TN/(TN+FP);
-        precision = TP/(TP+FP); F1 = 2*precision*recall/(precision+recall).
-    Textbook: Ch. 13 (Image Pattern Classification).
-    """
-    (true_negatives, false_positives), (false_negatives, true_positives) = binary_confusion_matrix(y_true, y_pred)
-
-    def safe_divide(numerator, denominator):
-        return float(numerator / denominator) if denominator > 0 else 0.0
-
-    precision = safe_divide(true_positives, true_positives + false_positives)
-    recall = safe_divide(true_positives, true_positives + false_negatives)          # sensitivity
-    return {
-        "accuracy": safe_divide(true_positives + true_negatives,
-                                true_positives + true_negatives + false_positives + false_negatives),
-        "recall": recall,
-        "specificity": safe_divide(true_negatives, true_negatives + false_positives),
-        "precision": precision,
-        "f1": safe_divide(2 * precision * recall, precision + recall),
-        "true_positives": true_positives, "false_positives": false_positives,
-        "true_negatives": true_negatives, "false_negatives": false_negatives,
-    }

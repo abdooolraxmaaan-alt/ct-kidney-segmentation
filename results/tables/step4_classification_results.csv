@@ -1,5 +1,0 @@
-label,evaluation,k,n_rows,n_positive,accuracy,recall,specificity,precision,f1,true_positives,false_positives,true_negatives,false_negatives
-Kidney,cross-validation (training),1,63,48,1.0,1.0,1.0,1.0,1.0,48,0,15,0
-Kidney,test,1,29,24,0.9655,0.9583,1.0,1.0,0.9787,23,0,5,1
-Tumor,cross-validation (training),5,48,18,0.6042,0.1667,0.8667,0.4286,0.24,3,4,26,15
-Tumor,test,5,24,8,0.5833,0.375,0.6875,0.375,0.375,3,5,11,5

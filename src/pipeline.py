@@ -16,8 +16,9 @@ PNGs from other sources may be scaled differently (a different window, a differe
 grey-level range, other software) and can give different results.
 
 segment_kidney's name and signature are the public interface; everything inside can
-change as the methods improve. Needs models/kidney_zones.json (step 3) and, for the
-Kidney / Tumor predictions, models/knn_kidney.joblib and models/knn_tumor.joblib (step 4).
+change as the methods improve. segment_kidney needs models/kidney_zones.json (step 3);
+segment_kidney_with_details also uses models/knn_has_kidney.joblib and
+models/knn_has_tumor.joblib (scripts/phase3_train_classifier.py) for its predictions.
 """
 
 from pathlib import Path
@@ -28,17 +29,21 @@ import numpy as np
 import config
 from src import phase1_enhancement, phase2_segmentation, phase3_classification
 
-_models_cache = {}
+_cache = {}
 
 
-def _load_models_once() -> dict:
-    """Read the kidney zones and the two k-NN models from disk the first time, then reuse them."""
-    if not _models_cache:
-        _models_cache["zones"] = phase2_segmentation.load_zones()
-        for label in config.LABELS:
-            if config.KNN_MODEL_FILES[label].exists():
-                _models_cache[label] = phase3_classification.load_model(label)
-    return _models_cache
+def _zones() -> dict:
+    """The kidney zones (step 3), read from disk the first time, then reused."""
+    if "zones" not in _cache:
+        _cache["zones"] = phase2_segmentation.load_zones()
+    return _cache["zones"]
+
+
+def _classifiers() -> dict:
+    """The trained k-NN models, read from disk the first time, then reused (empty if missing)."""
+    if "classifiers" not in _cache:
+        _cache["classifiers"] = phase3_classification.load_classifiers()
+    return _cache["classifiers"]
 
 
 def read_image(path: str | Path) -> np.ndarray:
@@ -60,46 +65,54 @@ def read_image(path: str | Path) -> np.ndarray:
     return image.astype(np.float32)
 
 
-def segment_kidney_with_details(image: np.ndarray | str | Path,
-                                pixel_spacing: tuple[float, float] | None = None) -> dict:
-    """Run the whole pipeline on one slice and return every result the demo app shows.
+def run_phases_1_and_2(image: np.ndarray) -> dict:
+    """Phase 1 and Phase 2 on one slice: the kidney mask and the images on the way.
 
     Steps:
         1. Phase 1: contrast stretching to 0-255 (normalised), then the bilateral filter
         2. Phase 2: background removal -> Canny edges -> each edge piece closed and
            filled -> opening -> one kidney per side (zones learned from training)
            -> closing + hole filling = the kidney mask
-        3. Phase 3: 19 features of the mask -> k-NN predictions for Kidney and Tumor
 
     Inputs:
-        image: raw values of an .npz slice, a normalised PNG array, or a path to either.
-        pixel_spacing: (row_mm, col_mm) for the size features. PNGs carry no spacing,
-            so config.DEFAULT_PIXEL_SPACING_MM (the training median) is used when None.
+        image: 2D array - raw values of an .npz slice or a normalised PNG.
     Outputs:
-        {"mask": 2D boolean kidney mask, "normalised": 2D uint8, "enhanced": 2D uint8,
-         "features": dict of the 19 features,
-         "predictions": {"Kidney": 0/1, "Tumor": 0/1} (empty if the models are missing)}
+        {"mask": 2D boolean kidney mask, "normalised": 2D uint8, "enhanced": 2D uint8}
     """
-    if isinstance(image, (str, Path)):
-        image = read_image(image)
-    if pixel_spacing is None:
-        pixel_spacing = config.DEFAULT_PIXEL_SPACING_MM
-    models = _load_models_once()
-
     normalised = phase1_enhancement.normalise_by_contrast_stretching(image)
     enhanced = phase1_enhancement.apply_phase1_algorithm(normalised, config.PHASE1_ALGORITHM_FOR_SEGMENTATION)
     body = phase2_segmentation.remove_background(normalised)
     result = phase2_segmentation.segment_slice(enhanced, body, phase2_segmentation.body_geometry(body),
-                                               models["zones"], config.FINAL_SEGMENTATION_ALGORITHM)
-    features = phase3_classification.image_features(normalised, result["final"], pixel_spacing)
+                                               _zones(), config.FINAL_SEGMENTATION_ALGORITHM)
+    return {"mask": result["final"], "normalised": normalised, "enhanced": enhanced}
 
-    predictions = {}
-    feature_row = np.array([[features[name] for name in phase3_classification.FEATURE_COLUMNS]])
-    for label in config.LABELS:
-        if label in models:
-            predictions[label] = int(models[label].predict(feature_row)[0])
-    return {"mask": result["final"], "normalised": normalised, "enhanced": enhanced,
-            "features": features, "predictions": predictions}
+
+def segment_kidney_with_details(image: np.ndarray | str | Path) -> dict:
+    """Run the whole pipeline on one slice and return every result the demo app shows.
+
+    Steps:
+        1-2. Phases 1 and 2 (run_phases_1_and_2) -> the kidney mask
+        3.   Phase 3: the 30 shared features (shape, GLCM, grey-level statistics) of the mask,
+             measured on the whole slice stretched to 0-255 (shared_features.to_grey), with
+             the image and mask mirrored into the shared orientation -> k-NN predictions
+             for has_kidney and has_tumor (models selected the features by name)
+
+    Inputs:
+        image: raw values of an .npz slice, a normalised PNG array, or a path to either.
+               For a PNG the features are measured on the PNG's 8-bit grey levels, which
+               to_grey stretches again, so they can differ by a few percent from the .npz's
+               (the mask is identical; on the 24 sample test PNGs the predictions were too).
+    Outputs:
+        {"mask": 2D boolean kidney mask, "normalised": 2D uint8, "enhanced": 2D uint8,
+         "features": dict of the 30 shared features,
+         "predictions": {"has_kidney": 0/1, "has_tumor": 0/1} (empty if the models are missing)}
+    """
+    if isinstance(image, (str, Path)):
+        image = read_image(image)
+    result = run_phases_1_and_2(image)
+    features = phase3_classification.image_feature_values(image, result["mask"])
+    predictions = phase3_classification.predict_labels(_classifiers(), features)
+    return {**result, "features": features, "predictions": predictions}
 
 
 def segment_kidney(image: np.ndarray | str | Path) -> np.ndarray:
@@ -113,7 +126,9 @@ def segment_kidney(image: np.ndarray | str | Path) -> np.ndarray:
     Outputs:
         2D boolean mask, same shape as the image, True = kidney (both kidneys).
     """
-    return segment_kidney_with_details(image)["mask"]
+    if isinstance(image, (str, Path)):
+        image = read_image(image)
+    return run_phases_1_and_2(image)["mask"]
 
 
 def plot_contour_overlay(ax, display_image: np.ndarray, predicted_mask: np.ndarray,

@@ -13,8 +13,8 @@ For each slice `case_XXXXX_slice_YYY`:
 - `_mask.png` - the ground-truth kidney mask: 255 = kidney (KiTS labels 1+2+3), 0 = not kidney.
 
 PNGs from other sources may be scaled differently (another window, another grey-level range,
-other software) and can give different results. The PNG has no pixel spacing, so the size
-features use a typical spacing (0.81 mm); the mask itself does not depend on it.
+other software) and can give different results. The Phase 3 features of a PNG are measured on its
+8-bit grey levels, so they can differ by a few percent from those of the `.npz` (the mask is the same).
 
 Orientation: standard radiology view (patient's front at the top, patient's right on the image left).
 

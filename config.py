@@ -301,63 +301,27 @@ FINAL_SEGMENTATION_ALGORITHM = "canny"
 MIN_TRAINING_MEAN_DICE = 0.75
 
 # =============================================================================
-# 5. PHASE 3 - FEATURES AND k-NN CLASSIFIER
+# 5. PHASE 3 - SHARED FEATURES AND CLASSIFIERS
 # =============================================================================
-# One row per image. The features describe the FINAL Phase 2 kidney mask:
-#   10 shape + 5 GLCM texture + 4 grey-level statistics = 19 features.
-# GLCM and grey-level statistics are computed on the NORMALISED image (contrast
-# stretching), not on the Phase 1 output: Phase 1 smooths away the kidney's fine inner
-# texture, which is exactly what these features measure. No HU anywhere.
-
-# GLCM: number of grey levels. The normalised image already has 256 levels and the kidney
-# occupies only about 20-40 of them, so it is NOT quantised further. Fewer levels = more
-# pairs per matrix cell (stabler on small kidneys) but finer texture is merged away.
-GLCM_LEVELS = 256
-# Pixel distance between the two pixels of each pair. 1 = immediate neighbours (fine texture).
-GLCM_DISTANCES = [1]
-# The four standard directions; each feature is averaged over them (orientation-independent).
-GLCM_ANGLES_DEGREES = [0, 45, 90, 135]
+# One row per image in the shared 38-column format: 30 features of the FINAL Phase 2 mask
+# (6 shape, 20 GLCM = 5 properties x 0/45/90/135 degrees, 4 grey-level statistics), measured by
+# the shared feature function (src/shared_features.py) on the whole slice stretched to 0-255
+# (shared_features.to_grey), with the image and mask mirrored into the shared orientation
+# (src/phase3_classification.py). The feature settings (32 GLCM grey levels, distance 1) belong
+# to the shared function and stay there, unchanged. No HU anywhere.
 
 # All-zero rows: images without a kidney, represented by all-zero features with both
 # labels 0 (the feature table's layout). Some go to the test set so that it contains
-# negatives and specificity can be calculated for the Kidney label.
+# negatives and specificity can be calculated for has_kidney.
 N_ALL_ZERO_ROWS_TRAIN = 15
 N_ALL_ZERO_ROWS_TEST = 5
 
-# The two yes/no labels a k-NN is trained for. "Kidney" is the main target;
-# "Tumor" = 1 if the slice contains tumour (KiTS23 label 2).
-LABELS = ["Kidney", "Tumor"]
-# Whether the Tumor model also learns from the all-zero rows. False: those rows have no
-# kidney at all, so "no tumour" is trivially true for them and would only inflate the
-# Tumor model's specificity. The Tumor model uses the 48 / 24 real images.
-TUMOR_MODEL_USES_ALL_ZERO_ROWS = False
-
-# k-NN. Number of neighbours that vote: small k follows the training data closely (can
-# memorise noise); large k gives a smoother decision but small groups get outvoted.
-# Odd numbers avoid ties in a 2-class vote. Chosen per label by grouped CV (below).
-KNN_K_CANDIDATES = list(range(1, 22, 2))        # 1, 3, 5, ..., 21
-# "uniform" = each neighbour has one vote. Kept fixed; only k is tuned.
-KNN_WEIGHTS = "uniform"
-# Distance used to find neighbours. Euclidean is the natural choice after standardising.
-KNN_METRIC = "euclidean"
 # Cross-validation folds. Folds hold out whole patients (GroupKFold); each all-zero row
 # is its own group, so it can sit in any fold.
 CV_FOLDS = 5
-# Which cross-validated score picks k (ties -> the smallest k). F1 balances
-# sensitivity and precision; accuracy would reward always answering the majority class.
-CV_SCORING = "f1"
-# CHOSEN k per label (scripts/step4_train_classifier.py, training only; bilateral input):
-#   Kidney: 1 - CV F1 1.000 for k = 1..17 (ties -> smallest). Every training mask is
-#           non-empty, so the all-zero rows are separated perfectly.
-#   Tumor:  5 - CV F1 0.240 (sensitivity 0.17, specificity 0.87); k = 1: 0.133, 3: 0.222,
-#           7: 0.174; larger k: 0-0.10, as the majority "no tumour" class wins the vote.
-KNN_K_FOR_LABEL = {"Kidney": 1, "Tumor": 5}
 
-# Saved models (scaler + k-NN together) and the feature table.
-KNN_MODEL_FILES = {"Kidney": MODELS_DIR / "knn_kidney.joblib", "Tumor": MODELS_DIR / "knn_tumor.joblib"}
-FEATURE_TABLE_CSV = TABLES_DIR / "step4_features.csv"
-# The same images in the shared 38-column feature format (src/shared_features.py), written by
-# scripts/phase3_make_rows.py: one row per image + the all-zero rows above (15 train / 5 test).
+# The feature table, written by scripts/phase3_make_rows.py: one row per image + the
+# all-zero rows above (15 train / 5 test).
 SHARED_FEATURE_TABLE_CSV = TABLES_DIR / "phase3_shared_features.csv"
 
 # Classifiers on the shared rows (scripts/phase3_train_classifier.py), following the example
@@ -380,11 +344,6 @@ SHARED_CONFUSION_MATRICES_FIGURE = FIGURES_DIR / "phase3_confusion_matrices.png"
 SHARED_ROC_FIGURE = FIGURES_DIR / "phase3_roc_curves.png"
 SHARED_CLASS_DISTRIBUTION_FIGURE = FIGURES_DIR / "phase3_class_distribution.png"
 SHARED_FEATURE_IMPORTANCE_FIGURE = FIGURES_DIR / "phase3_feature_importance.png"
-
-# Pixel spacing (row_mm, col_mm) assumed when the input carries none (a PNG): the median
-# of the training slices (0.81 mm; range 0.66-0.86). Only the size features (mm, mm^2)
-# depend on it; the segmentation itself works in pixels and does not.
-DEFAULT_PIXEL_SPACING_MM = (0.81, 0.81)
 
 # =============================================================================
 # 6. FIGURES
