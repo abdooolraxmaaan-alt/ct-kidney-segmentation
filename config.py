@@ -356,6 +356,9 @@ KNN_K_FOR_LABEL = {"Kidney": 1, "Tumor": 5}
 # Saved models (scaler + k-NN together) and the feature table.
 KNN_MODEL_FILES = {"Kidney": MODELS_DIR / "knn_kidney.joblib", "Tumor": MODELS_DIR / "knn_tumor.joblib"}
 FEATURE_TABLE_CSV = TABLES_DIR / "step4_features.csv"
+# The same images in the shared 38-column feature format (src/shared_features.py), written by
+# scripts/phase3_make_rows.py: one row per image + the all-zero rows above (15 train / 5 test).
+SHARED_FEATURE_TABLE_CSV = TABLES_DIR / "phase3_shared_features.csv"
 
 # Pixel spacing (row_mm, col_mm) assumed when the input carries none (a PNG): the median
 # of the training slices (0.81 mm; range 0.66-0.86). Only the size features (mm, mm^2)
