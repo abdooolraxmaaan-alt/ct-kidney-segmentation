@@ -1,0 +1,37 @@
+Target,Evaluation,Model,Accuracy,Precision,Sensitivity,Specificity,F1,TN,FP,FN,TP
+has_kidney,cross-validation (training),Logistic Regression,1.0,1.0,1.0,1.0,1.0,15,0,0,48
+has_kidney,cross-validation (training),K-Nearest Neighbours,1.0,1.0,1.0,1.0,1.0,15,0,0,48
+has_kidney,cross-validation (training),Support Vector Machine,1.0,1.0,1.0,1.0,1.0,15,0,0,48
+has_kidney,cross-validation (training),Decision Tree,1.0,1.0,1.0,1.0,1.0,15,0,0,48
+has_kidney,cross-validation (training),Random Forest,1.0,1.0,1.0,1.0,1.0,15,0,0,48
+has_kidney,cross-validation (training),Extra Trees,1.0,1.0,1.0,1.0,1.0,15,0,0,48
+has_kidney,cross-validation (training),Gaussian Naive Bayes,1.0,1.0,1.0,1.0,1.0,15,0,0,48
+has_kidney,cross-validation (training),HistGradientBoosting,1.0,1.0,1.0,1.0,1.0,15,0,0,48
+has_kidney,cross-validation (training),Dummy baseline,0.7619,0.7619,1.0,0.0,0.8649,0,15,0,48
+has_kidney,test,Logistic Regression,0.9655,1.0,0.9583,1.0,0.9787,5,0,1,23
+has_kidney,test,K-Nearest Neighbours,0.9655,1.0,0.9583,1.0,0.9787,5,0,1,23
+has_kidney,test,Support Vector Machine,0.9655,1.0,0.9583,1.0,0.9787,5,0,1,23
+has_kidney,test,Decision Tree,0.9655,1.0,0.9583,1.0,0.9787,5,0,1,23
+has_kidney,test,Random Forest,0.9655,1.0,0.9583,1.0,0.9787,5,0,1,23
+has_kidney,test,Extra Trees,0.9655,1.0,0.9583,1.0,0.9787,5,0,1,23
+has_kidney,test,Gaussian Naive Bayes,0.9655,1.0,0.9583,1.0,0.9787,5,0,1,23
+has_kidney,test,HistGradientBoosting,0.9655,1.0,0.9583,1.0,0.9787,5,0,1,23
+has_kidney,test,Dummy baseline,0.8276,0.8276,1.0,0.0,0.9057,0,5,0,24
+has_tumor,cross-validation (training),Decision Tree,0.6458,0.5455,0.6316,0.6552,0.5854,19,10,7,12
+has_tumor,cross-validation (training),Extra Trees,0.625,0.5238,0.5789,0.6552,0.55,19,10,8,11
+has_tumor,cross-validation (training),Random Forest,0.5833,0.4783,0.5789,0.5862,0.5238,17,12,8,11
+has_tumor,cross-validation (training),Logistic Regression,0.625,0.5333,0.4211,0.7586,0.4706,22,7,11,8
+has_tumor,cross-validation (training),K-Nearest Neighbours,0.625,0.5385,0.3684,0.7931,0.4375,23,6,12,7
+has_tumor,cross-validation (training),Gaussian Naive Bayes,0.3958,0.3214,0.4737,0.3448,0.383,10,19,10,9
+has_tumor,cross-validation (training),Support Vector Machine,0.5833,0.4444,0.2105,0.8276,0.2857,24,5,15,4
+has_tumor,cross-validation (training),HistGradientBoosting,0.625,0.6,0.1579,0.931,0.25,27,2,16,3
+has_tumor,cross-validation (training),Dummy baseline,0.6042,0.0,0.0,1.0,0.0,29,0,19,0
+has_tumor,test,Decision Tree,0.625,0.5,0.6667,0.6,0.5714,9,6,3,6
+has_tumor,test,Extra Trees,0.625,0.5,0.5556,0.6667,0.5263,10,5,4,5
+has_tumor,test,Random Forest,0.75,0.7143,0.5556,0.8667,0.625,13,2,4,5
+has_tumor,test,Logistic Regression,0.6667,0.5385,0.7778,0.6,0.6364,9,6,2,7
+has_tumor,test,K-Nearest Neighbours,0.75,0.7143,0.5556,0.8667,0.625,13,2,4,5
+has_tumor,test,Gaussian Naive Bayes,0.6667,0.5455,0.6667,0.6667,0.6,10,5,3,6
+has_tumor,test,Support Vector Machine,0.7083,0.75,0.3333,0.9333,0.4615,14,1,6,3
+has_tumor,test,HistGradientBoosting,0.6667,0.6,0.3333,0.8667,0.4286,13,2,6,3
+has_tumor,test,Dummy baseline,0.625,0.0,0.0,1.0,0.0,15,0,9,0

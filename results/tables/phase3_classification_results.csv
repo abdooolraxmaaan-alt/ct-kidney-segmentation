@@ -1,5 +1,5 @@
-target,evaluation,rows_used,k,n_rows,n_positive,true_negatives,false_positives,false_negatives,true_positives,accuracy,sensitivity,specificity,precision,f1
-has_kidney,cross-validation (training),"my rows, incl. all-zero",1,63,48,15,0,0,48,1.0,1.0,1.0,1.0,1.0
-has_kidney,test,"my rows, incl. all-zero",1,29,24,5,0,1,23,0.9655,0.9583,1.0,1.0,0.9787
-has_tumor,cross-validation (training),my real rows (no all-zero),5,48,19,26,3,12,7,0.6875,0.3684,0.8966,0.7,0.4828
-has_tumor,test,my real rows (no all-zero),5,24,9,12,3,5,4,0.6667,0.4444,0.8,0.5714,0.5
+target,evaluation,rows_used,n_neighbors,n_rows,n_positive,true_negatives,false_positives,false_negatives,true_positives,accuracy,sensitivity,specificity,precision,f1,roc_auc
+has_kidney,cross-validation (training),"my rows, incl. all-zero",7,63,48,15,0,0,48,1.0,1.0,1.0,1.0,1.0,
+has_kidney,test,"my rows, incl. all-zero",7,29,24,5,0,1,23,0.9655,0.9583,1.0,1.0,0.9787,0.9792
+has_tumor,cross-validation (training),my real rows (no all-zero),7,48,19,23,6,12,7,0.625,0.3684,0.7931,0.5385,0.4375,
+has_tumor,test,my real rows (no all-zero),7,24,9,13,2,4,5,0.75,0.5556,0.8667,0.7143,0.625,0.7333

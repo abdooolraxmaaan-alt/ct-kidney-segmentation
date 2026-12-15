@@ -13,3 +13,6 @@ scikit-learn==1.9.1
 nibabel==5.5.0
 matplotlib==3.11.2
 pandas==3.1.1
+# seaborn: the plots of scripts/phase3_train_classifier.py, drawn with the same calls as the
+# example notebook it follows (tested on Python 3.14 so far).
+seaborn==0.13.2
