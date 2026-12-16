@@ -104,6 +104,25 @@ details["predictions"]                            # {"has_kidney": 0/1, "has_tum
 - `.npz` slice files hold `hu` (int16 raw CT values), `kidney_mask` (uint8, KiTS labels 1+2+3), `label_map`
   (KiTS labels 0–3), `pixel_spacing` (row_mm, col_mm), `case_id` and `slice_index`.
 
+### In the mirrored orientation
+
+For a program that shows several pipelines on the same slice in the mirrored orientation (patient's
+right on the image's right: what nibabel's `as_closest_canonical`, then `transpose(1, 0, 2)` and
+`flip(axis=0)`, give), two functions do the conversion. The pipeline in between is unchanged, and
+the outputs are the ones above, mirrored (checked on all 72 slices).
+
+```python
+from src.pipeline import read_slice_in_shared_orientation, run_in_shared_orientation
+
+s = read_slice_in_shared_orientation("sample_test_images/case_00019_slice_046.npz")  # already mirrored
+out = run_in_shared_orientation(s["image"], s["ground_truth"])   # every image and mask mirrored too
+out["mask"]                                       # final kidney mask
+out["phase1"]["bilateral"], out["spectra"]        # the six Phase 1 outputs; DFT log-magnitude spectra
+out["body_before_cleanup"], out["body"]           # background removal, before and after
+out["segmentation"]["canny"]["steps"]             # every Phase 2 step by name (also "global_threshold")
+out["scores"]["segmentation"]["canny"]["dice"]    # PSNR, CNR, Dice, IoU - only with a ground truth
+```
+
 ## Reproduce everything from raw data
 
 ```bash
@@ -146,7 +165,7 @@ src/
   phase3_classification.py the 30 features of one image (shared orientation), k-NN predictions, Cohen's d
   shared_features.py       the shared feature function (written by a teammate, used unchanged)
   metrics.py               PSNR, CNR, edge strength, Dice, IoU
-  pipeline.py              segment_kidney() and segment_kidney_with_details()
+  pipeline.py              segment_kidney(), segment_kidney_with_details(); run_in_shared_orientation()
 scripts/                   steps 1-3, the two Phase 3 scripts, step 5 and run_all.py
 demo_app.py                desktop demo (Tkinter)
 models/                    learned kidney zones; the two trained k-NN models (with their preprocessing)
