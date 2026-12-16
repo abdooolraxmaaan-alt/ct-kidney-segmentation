@@ -14,11 +14,13 @@ Run from the project folder:  .venv/bin/python scripts/step5_evaluate_test_set.p
     3. figures: pipeline block diagram, best / median / worst test slices, Dice per
        patient, one figure per failure cause, and the two hardest patients (12 and 37)
     4. results/failure_analysis.md
-    5. sample_test_images/: the 24 test slices as .npz, plus a PNG of the normalised
-       image and a PNG of the ground-truth mask for each, and a README
+    5. sample_training_images/ and sample_test_images/: the 48 training and 24 test
+       slices as .npz, plus a PNG of the normalised image and a PNG of the ground-truth
+       mask for each, and a README per folder
 
-Without data/ (a fresh copy of the repository) the training slices are missing: the
-test slices are read from sample_test_images/ and only test rows are produced.
+Without data/ (a fresh copy of the repository) the slices are read from those two
+folders instead (src.data_loading.load_split), so every number is the same; nothing is
+exported then, because the folders already hold the slices.
 
 Outputs:
     results/tables/final_segmentation_per_slice.csv
@@ -30,7 +32,7 @@ Outputs:
     results/figures/final_dice_per_patient.png
     results/figures/failure_<cause>.png, failure_case_12.png, failure_case_37.png
     results/failure_analysis.md
-    sample_test_images/
+    sample_training_images/, sample_test_images/
 """
 
 import os
@@ -519,12 +521,25 @@ def write_png(path: Path, image: np.ndarray) -> None:
     encoded.tofile(path)
 
 
-def export_test_images(evaluations: list[dict]) -> None:
-    """sample_test_images/: each test slice as .npz + normalised PNG + ground-truth mask PNG, and a README."""
-    folder = config.SAMPLE_TEST_IMAGES_DIR
+# Where each split's slices are exported, and how its README describes them.
+SAMPLE_IMAGE_FOLDERS = {
+    "train": (config.SAMPLE_TRAINING_IMAGES_DIR, "training", "used to tune and choose every setting"),
+    "test": (config.SAMPLE_TEST_IMAGES_DIR, "test", "used for the final evaluation"),
+}
+
+
+def export_sample_images(evaluations: list[dict], split: str) -> None:
+    """sample_training_images/ or sample_test_images/: each slice of one split as .npz +
+    normalised PNG + ground-truth mask PNG, and a README.
+
+    Inputs:
+        evaluations: the evaluate_slice results of the slices of this split.
+        split: "train" or "test".
+    """
+    folder, split_word, purpose = SAMPLE_IMAGE_FOLDERS[split]
     folder.mkdir(parents=True, exist_ok=True)
     for old_file in list(folder.glob("case_*.npz")) + list(folder.glob("case_*.png")):
-        old_file.unlink()  # remove the previous export (the test cases may have changed)
+        old_file.unlink()  # remove the previous export (the cases may have changed)
     for evaluation in evaluations:
         slice_data = evaluation["slice"]
         source = data_loading.slice_file_path(slice_data["case_id"], slice_data["slice_index"])
@@ -532,9 +547,9 @@ def export_test_images(evaluations: list[dict]) -> None:
         write_png(folder / source.with_suffix(".png").name, evaluation["normalised"])
         write_png(folder / (source.stem + "_mask.png"), slice_data["ground_truth"].astype(np.uint8) * 255)
     cases = ", ".join(str(c) for c in sorted({e["slice"]["case_id"] for e in evaluations}))
-    readme = f"""# Sample test images
+    readme = f"""# Sample {split_word} images
 
-The {len(evaluations)} TEST slices used for the final evaluation (KiTS23 cases {cases}; 6 slices each),
+The {len(evaluations)} {split_word.upper()} slices {purpose} (KiTS23 cases {cases}; 6 slices each),
 included so the results can be checked without downloading the full dataset.
 
 For each slice `case_XXXXX_slice_YYY`:
@@ -565,7 +580,7 @@ only, and derivatives shared under the same licence. The `.npz` slices are extra
 the original volumes without changing their values; the PNGs are derived from them.
 """
     (folder / "README.md").write_text(readme, encoding="utf-8")
-    print(f"    exported {len(evaluations)} test slices (.npz + 2 PNGs each) to {folder.relative_to(config.PROJECT_ROOT)}/")
+    print(f"    exported {len(evaluations)} {split_word} slices (.npz + 2 PNGs each) to {folder.relative_to(config.PROJECT_ROOT)}/")
 
 
 # =============================================================================
@@ -580,8 +595,8 @@ def main() -> None:
         try:
             slices = data_loading.load_split(split)
         except FileNotFoundError:
-            # A fresh copy of the repository has no data/: the test slices come from sample_test_images/.
-            print(f"    ({split} slices not available - data/ has not been prepared; test-only mode)")
+            # Neither data/ nor the folder shipped with the repository has this split's slices.
+            print(f"    ({split} slices not available - run scripts/step1_prepare_data.py; continuing without them)")
             have_training_data = False
             continue
         for slice_data in slices:
@@ -623,9 +638,12 @@ def main() -> None:
     failures = per_slice[(per_slice["algorithm"] == FINAL) & (per_slice["failure_cause"] != "")]
     print(failures[["split", "case_id", "slice_index", "dice", "failure_cause"]].round(2).to_string(index=False))
 
-    if have_training_data:
-        print("\n5) Exporting the test slices")
-        export_test_images(test_evaluations)
+    # The export copies the .npz files from data/slices/, so it runs only when data/ was prepared
+    # (on a fresh copy the slices are read from these same folders, so nothing needs exporting).
+    if have_training_data and config.SPLIT_FILE.exists():
+        print("\n5) Exporting the training and test slices")
+        export_sample_images([e for e in evaluations if e["slice"]["split"] == "train"], "train")
+        export_sample_images(test_evaluations, "test")
 
 
 if __name__ == "__main__":

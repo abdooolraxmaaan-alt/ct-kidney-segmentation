@@ -364,6 +364,8 @@ FAILURE_DICE_THRESHOLD = 0.85
 # A ground-truth kidney piece smaller than this (pixels) counts as a "sliver" (top or
 # bottom tip of the kidney). 1000 px is below the 7th percentile of single-kidney areas.
 FAILURE_SLIVER_AREA_PX = 1000
-# Where the 24 test slices are exported, so results can be checked without the full dataset.
+# Where the 24 test slices and the 48 training slices are exported, so results can be
+# checked (and steps 2, 3 and 5 re-run) without downloading the full dataset.
 SAMPLE_TEST_IMAGES_DIR = PROJECT_ROOT / "sample_test_images"
+SAMPLE_TRAINING_IMAGES_DIR = PROJECT_ROOT / "sample_training_images"
 FAILURE_ANALYSIS_FILE = RESULTS_DIR / "failure_analysis.md"

@@ -307,9 +307,10 @@ def load_split(split: str) -> list[dict]:
     """Load every saved slice of one split, ready for the phase scripts.
 
     If data/ has not been prepared (e.g. a fresh copy of the repository, where data/
-    is not included), the TEST slices are read from sample_test_images/ instead, so
-    everything that only needs the test slices still works. The training slices are
-    not shipped, so asking for them without data/ raises a clear error.
+    is not included), the slices are read from the copies shipped with the repository
+    instead: sample_training_images/ for "train", sample_test_images/ for "test". They
+    are the same .npz files as in data/slices/, so the results are the same. Without
+    either, a clear error says to run step 1.
 
     Keeps tuning (train) and final evaluation (test) strictly separate.
 
@@ -321,10 +322,11 @@ def load_split(split: str) -> list[dict]:
     if split not in ("train", "test"):
         raise ValueError('split must be "train" or "test"')
     if not config.SPLIT_FILE.exists():
-        if split == "test":
-            sample_paths = sorted(config.SAMPLE_TEST_IMAGES_DIR.glob("case_*_slice_*.npz"))
-            if sample_paths:
-                return [load_slice(path) for path in sample_paths]
+        shipped_folder = config.SAMPLE_TRAINING_IMAGES_DIR if split == "train" else config.SAMPLE_TEST_IMAGES_DIR
+        # Sorted file names = sorted by case, then slice number: the same order as below.
+        sample_paths = sorted(shipped_folder.glob("case_*_slice_*.npz"))
+        if sample_paths:
+            return [load_slice(path) for path in sample_paths]
         raise FileNotFoundError(f"No prepared {split} slices: run scripts/step1_prepare_data.py first "
                                 "(it downloads KiTS23 and creates data/).")
     case_ids = load_split_case_ids()[split]

@@ -31,6 +31,11 @@ Developed during my BSc in Computer Science as my component of a team medical-im
 8 training patients (48 slices) and 4 test patients (24 slices), split by patient. Every setting was
 chosen on training patients only; the test set was scored once, after everything was fixed.
 
+| Split | KiTS23 cases | Slices | Folder |
+|---|---|---|---|
+| Training | 12, 17, 18, 20, 21, 22, 36, 38 | 48 (6 per patient) | [`sample_training_images/`](sample_training_images) |
+| Test | 16, 19, 23, 37 | 24 (6 per patient) | [`sample_test_images/`](sample_test_images) |
+
 | | Training | Test |
 |---|---|---|
 | **Dice**, final method (Canny) | 0.803 (median 0.900) | **0.732 (median 0.894)** |
@@ -50,12 +55,13 @@ errors; without them the mean Dice is 0.843 (training) and 0.827 (test) — see
 
 ## Try it straight away
 
-The 24 test slices, the trained models and all results are in the repository, so nothing has to be downloaded.
+All 72 slices (48 training, 24 test) with their ground-truth masks, the trained models and all results
+are in the repository, so nothing has to be downloaded.
 
 ```bash
 python3.14 -m venv .venv                       # Python 3.12, 3.13 or 3.14
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python demo_app.py sample_test_images
+.venv/bin/python demo_app.py sample_test_images        # or sample_training_images
 ```
 (Windows: `py -3.14 -m venv .venv`, then `.venv\Scripts\python ...`.)
 
@@ -67,7 +73,7 @@ test scores. **Open slice** / **Open folder** load `.npz`
 slices or the normalised PNGs; **Previous** / **Next** step through a folder. It needs Tkinter, which comes
 with the python.org installers; Homebrew Python needs `brew install python-tk@3.14`, Ubuntu `sudo apt install python3-tk`.
 
-Re-run the final test evaluation (works without the full dataset, in test-only mode):
+Re-run the final evaluation on all 72 slices (works without the full dataset):
 ```bash
 .venv/bin/python scripts/step5_evaluate_test_set.py
 ```
@@ -87,10 +93,11 @@ details = segment_kidney_with_details(raw_slice)  # {"mask", "normalised", "enha
 details["predictions"]                            # {"has_kidney": 0/1, "has_tumor": 0/1}
 ```
 - Input: one axial slice in standard radiology orientation (patient's front at the top, patient's right on
-  the image's left) — the raw values of an `.npz` slice, one of the normalised PNGs in `sample_test_images/`,
-  or a path to either. Both give the same mask, because the PNGs were saved right after the pipeline's
-  first step (contrast stretching). **PNGs from other sources may be scaled differently and give different
-  results.** Run from the project folder, or add it to `sys.path`.
+  the image's left) — the raw values of an `.npz` slice, one of the normalised PNGs in
+  `sample_training_images/` or `sample_test_images/`, or a path to either. Both give the same mask, because
+  the PNGs were saved right after the pipeline's first step (contrast stretching). **PNGs from other
+  sources may be scaled differently and give different results.** Run from the project folder, or add it
+  to `sys.path`.
 - `segment_kidney` needs `models/kidney_zones.json`; `segment_kidney_with_details` also uses
   `models/knn_has_kidney.joblib` and `models/knn_has_tumor.joblib` (all included). For a PNG, the 30
   features are measured on its 8-bit grey levels and can differ by a few percent from the `.npz`'s.
@@ -108,14 +115,20 @@ masks from the [official kits23 repository](https://github.com/neheller/kits23))
 then runs all six steps in under 10 minutes on a 12-core Mac. Results were identical on Python 3.12 and 3.14
 (the classifier comparison, added later, has been run on 3.14).
 
-| Step | Script | What it does |
-|---|---|---|
-| 1 | `scripts/step1_prepare_data.py` | 6 axial slices per patient across each kidney (skipping the outer 10%), 8/4 split by patient |
-| 2 | `scripts/step2_compare_enhancement.py` | normalisation check; tunes and compares six enhancement algorithms (PSNR, CNR) and applies the choice rule |
-| 3 | `scripts/step3_compare_segmentation.py` | background removal, kidney zones; tunes and compares global thresholding and Canny (Dice, IoU) |
-| 4 | `scripts/phase3_make_rows.py` | the feature table: 30 shared features per image + 20 all-zero rows |
-| 5 | `scripts/phase3_train_classifier.py` | nine classifiers compared (grouped cross-validation, test), k-NN models for has_kidney and has_tumor, feature importance |
-| 6 | `scripts/step5_evaluate_test_set.py` | final evaluation, failure analysis, test-image export |
+Run the scripts in this order (`run_all.py` does it for you):
+
+| Step | Phase | Script | What it does |
+|---|---|---|---|
+| 1 | Data | `scripts/step1_prepare_data.py` | 6 axial slices per patient across each kidney (skipping the outer 10%), 8/4 split by patient |
+| 2 | Phase 1: enhancement | `scripts/step2_compare_enhancement.py` | normalisation check; tunes and compares six enhancement algorithms (PSNR, CNR) and applies the choice rule |
+| 3 | Phase 2: segmentation | `scripts/step3_compare_segmentation.py` | background removal, kidney zones; tunes and compares global thresholding and Canny (Dice, IoU) |
+| 4 | Phase 3: features | `scripts/phase3_make_rows.py` | the feature table: 30 shared features per image + 20 all-zero rows |
+| 5 | Phase 3: classification | `scripts/phase3_train_classifier.py` | nine classifiers compared (grouped cross-validation, test), k-NN models for has_kidney and has_tumor, feature importance |
+| 6 | All phases: final evaluation | `scripts/step5_evaluate_test_set.py` | final evaluation, failure analysis, export of the training and test slices |
+
+Without the download, steps 2, 3, 5 and 6 still run: they read the slices from
+`sample_training_images/` and `sample_test_images/`, which are the same files that step 1 writes to
+`data/slices/`. Steps 1 and 4 need the downloaded volumes.
 
 Python 3.12, 3.13 or 3.14 on macOS, Windows or Linux. `requirements.txt` pins exact library versions so
 every computer gets the same numbers — numpy, SciPy, scikit-image, OpenCV, scikit-learn, nibabel,
@@ -138,7 +151,8 @@ scripts/                   steps 1-3, the two Phase 3 scripts, step 5 and run_al
 demo_app.py                desktop demo (Tkinter)
 models/                    learned kidney zones; the two trained k-NN models (with their preprocessing)
 results/                   every figure and table, and failure_analysis.md
-sample_test_images/        the 24 test slices (.npz + normalised PNG + mask PNG) - KiTS23 data, CC BY-NC-SA 4.0
+sample_training_images/    the 48 training slices (.npz + normalised PNG + mask PNG) - KiTS23 data, CC BY-NC-SA 4.0
+sample_test_images/        the 24 test slices, in the same format - KiTS23 data, CC BY-NC-SA 4.0
 ```
 
 ## Methods
@@ -233,7 +247,7 @@ Wider limitations:
   patient (case 37) moves the test mean by 0.10.
 - **2D only:** each slice is processed alone; neighbouring slices would help with kidney tips and large tumours.
 - **Contrast-enhanced CT only,** in standard orientation. Other phases, scanners or orientations are untested.
-- **PNG input** works only for PNGs scaled like the ones in `sample_test_images/`.
+- **PNG input** works only for PNGs scaled like the ones in `sample_training_images/` and `sample_test_images/`.
 - A research and learning project — **not for clinical use.**
 
 ## Dataset
@@ -246,8 +260,8 @@ https://kits-challenge.org/kits23/:
 
 The KiTS23 data is licensed under
 [**CC BY-NC-SA 4.0**](https://creativecommons.org/licenses/by-nc-sa/4.0/) (attribution, non-commercial,
-share-alike). The `.npz` slices in `sample_test_images/` are extracted from it unchanged, the PNGs are
-derived from them, and all stay under that licence.
+share-alike). The `.npz` slices in `sample_training_images/` and `sample_test_images/` are extracted from
+it unchanged, the PNGs are derived from them, and all stay under that licence.
 
 ## References
 
@@ -268,5 +282,5 @@ derived from them, and all stay under that licence.
 
 ## Licence
 
-The code is released under the [MIT License](LICENSE). The KiTS23 data in `sample_test_images/` is
-**not** covered by the MIT License; it remains under CC BY-NC-SA 4.0 (see [Dataset](#dataset)).
+The code is released under the [MIT License](LICENSE). The KiTS23 data in `sample_training_images/` and
+`sample_test_images/` is **not** covered by the MIT License; it remains under CC BY-NC-SA 4.0 (see [Dataset](#dataset)).
