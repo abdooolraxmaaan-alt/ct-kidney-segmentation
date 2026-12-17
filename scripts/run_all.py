@@ -8,7 +8,7 @@ between steps except the files each step writes):
     1. step1_prepare_data.py          raw KiTS23 volumes -> 72 slices, 8/4 patient split
     2. step2_compare_enhancement.py   Phase 1: normalisation, six enhancement algorithms (PSNR, CNR)
     3. step3_compare_segmentation.py  Phase 2: global thresholding vs Canny (Dice, IoU) + kidney zones
-    4. phase3_make_rows.py            Phase 3: the shared feature table (30 features per image + all-zero rows)
+    4. phase3_make_rows.py            Phase 3: the shared feature table (30 features per image, kidney + no-kidney slices)
     5. phase3_train_classifier.py     Phase 3: 9 classifiers compared, k-NN for has_kidney and has_tumor,
                                       feature importance
     6. step5_evaluate_test_set.py     final evaluation (test set scored here), failure analysis, test-image export

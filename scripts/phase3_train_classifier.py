@@ -25,13 +25,14 @@ Changed from the notebook (each marked "CHANGED (n)" where it happens, with the 
        classifiers appear in the comparison table only
 
 Targets (each goes through the notebook's steps):
-    has_kidney - my organ's label, the main target: all my rows, including the all-zero rows
-    has_tumor  - my real rows only (no all-zero rows): can kidney-mask features detect tumour?
+    has_kidney - my organ's label, the main target: all my rows (72 kidney slices and 20 slices
+                 without a kidney)
+    has_tumor  - my kidney rows only (has_kidney = 1): can kidney-mask features detect tumour?
     own_organ  - only when the table also holds other members' rows: trained on EVERY training
                  row, with the target built per row (has_kidney on kidney rows, has_tumor on
                  tumour rows), and tested on my test rows only. With only my rows in the table it
                  must equal has_kidney exactly; the script runs it as a check and stops if not.
-Feature importance (notebook step 15): Random Forest importance on has_tumor, my real training
+Feature importance (notebook step 15): Random Forest importance on has_tumor, my kidney training
 rows with a non-empty mask, with |Cohen's d| alongside for comparison.
 
 Only training rows are used to fit anything; the test rows are scored once.
@@ -104,13 +105,15 @@ N_TOP_IMPORTANCES = 15           # notebook step 15 plots the top 15 features
 # cross-validation folds and the saved models process the features exactly the same way.
 TO_FLOAT32 = partial(np.asarray, dtype=np.float32)
 
-# Case number of the all-zero rows (shared convention: they are not real slices).
+# Case number of all-zero placeholder rows (shared convention: they are not real slices). My own
+# table no longer has any (my no-kidney rows are real slices); a combined table may still hold
+# other members' placeholder rows, so cv_groups keeps handling them.
 ALL_ZERO_CASE = -1
 # Which label column is a row's "own organ" label, by its organ column.
 OWN_ORGAN_LABEL = {"kidney": "has_kidney", "tumor": "has_tumor"}
 # Which rows each target uses (written into the results tables).
-ROWS_USED = {"has_kidney": "my rows, incl. all-zero",
-             "has_tumor": "my real rows (no all-zero)",
+ROWS_USED = {"has_kidney": "my rows, kidney + no-kidney slices",
+             "has_tumor": "my kidney rows only, has_kidney = 1",
              "own_organ": "trained on all members' rows; tested on my rows"}
 
 
@@ -157,9 +160,10 @@ def inspect_columns(data: pd.DataFrame) -> None:
 def check_data_quality(data: pd.DataFrame) -> pd.DataFrame:
     """Missing values per column, then duplicate rows removed.
 
-    CHANGED (3): duplicates are checked on WHOLE rows, including image_id. The 20 all-zero
-    rows have identical features and labels and differ only in image_id; they are separate
-    rows on purpose and must not be merged.
+    CHANGED (3): duplicates are checked on WHOLE rows, including image_id. Different images can
+    have identical features and labels (every slice whose mask came out empty has all 30
+    features 0, and other members' all-zero placeholder rows are identical); they are separate
+    images and must not be merged.
     """
     print(data.isnull().sum().to_frame("Missing values").to_string())
     print("Duplicate rows:", data.duplicated().sum())
@@ -190,11 +194,10 @@ def rows_for_target(data: pd.DataFrame, target: str) -> pd.DataFrame:
         The rows used (training and test), in table order.
     """
     mine = data["member"] == shared.MEMBER
-    real = data["case"] != ALL_ZERO_CASE
     if target == "has_kidney":
         return data[mine].copy()
     if target == "has_tumor":
-        return data[mine & real].copy()
+        return data[mine & (data["has_kidney"] == 1)].copy()   # tumour is only asked of kidney slices
     if target == "own_organ":
         used = data[(data["split"] == "train") | mine].copy()   # every training row; my test rows only
         used["own_organ"] = own_organ_labels(used)
@@ -203,8 +206,9 @@ def rows_for_target(data: pd.DataFrame, target: str) -> pd.DataFrame:
 
 
 def cv_groups(target_data: pd.DataFrame) -> np.ndarray:
-    """Cross-validation group of every row: the patient for a real image, the row itself
-    for an all-zero row (so grouped folds can place each all-zero row anywhere).
+    """Cross-validation group of every row: the patient for a real image (kidney or no-kidney
+    slice), the row itself for an all-zero placeholder row (other members' tables only), so
+    grouped folds can place each placeholder anywhere.
 
     Grouping by patient keeps every slice of one patient in the same fold, so a patient is
     never in both the part a fold trains on and the part it is scored on.
@@ -341,7 +345,7 @@ def run_target(data: pd.DataFrame, target: str) -> dict:
 
     # ---- Added - CHANGED (6): 5-fold cross-validation on the training rows, grouped by patient ----
     # Each training row is predicted once, by a model fitted (preprocessing included) on the
-    # other folds, which never saw its patient. Each all-zero row is its own group.
+    # other folds, which never saw its patient (its kidney and no-kidney slices stay together).
     groups = cv_groups(target_data[is_train])
     cv_predictions, cv_results = {}, []
     for name, model in models.items():
@@ -469,14 +473,14 @@ def feature_group(feature: str) -> str:
 def rank_features_on_tumour(data: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     """Rank the 30 features by the notebook's Random Forest importance on has_tumor.
 
-    Rows: my real training rows with a non-empty mask (an empty mask's features are
-    placeholders, 0, not measurements). Same preprocessing and Random Forest settings as the
+    Rows: my kidney training rows (has_kidney = 1) with a non-empty mask (an empty mask's
+    features are placeholders, 0, not measurements). Same preprocessing and Random Forest settings as the
     notebook, fitted on these rows. |Cohen's d| (one feature at a time) is added for comparison.
 
     Outputs:
         (ranking table sorted by Random Forest importance, number of images used)
     """
-    rows = data[(data["member"] == shared.MEMBER) & (data["case"] != ALL_ZERO_CASE) & (data["split"] == "train")]
+    rows = data[(data["member"] == shared.MEMBER) & (data["has_kidney"] == 1) & (data["split"] == "train")]
     rows = rows[~(rows[shared.FEATURES] == 0).all(axis=1)]
     X, y = rows[shared.FEATURES], rows["has_tumor"].astype(int)
     numeric_features = X.select_dtypes(include=["int64", "float64"]).columns.tolist()

@@ -41,13 +41,15 @@ chosen on training patients only; the test set was scored once, after everything
 | **Dice**, final method (Canny) | 0.803 (median 0.900) | **0.732 (median 0.894)** |
 | **IoU**, final method | 0.709 (median 0.818) | **0.648 (median 0.808)** |
 | Dice, comparison method (global thresholding) | 0.643 (median 0.807) | 0.482 (median 0.523) |
-| **has_kidney k-NN** (k = 7) accuracy / sensitivity / specificity / precision / F1 | 1.00 / 1.00 / 1.00 / 1.00 / 1.00 ¹ | 0.966 / 0.958 / 1.00 / 1.00 / 0.979 ² (ROC AUC 0.979) |
+| **has_kidney k-NN** (k = 7) accuracy / sensitivity / specificity / precision / F1 | 0.905 / 1.00 / 0.600 / 0.889 / 0.941 ¹ | 0.931 / 0.958 / 0.800 / 0.958 / 0.958 ² (ROC AUC 0.846) |
 | **has_tumor k-NN** (k = 7) accuracy / sensitivity / specificity / precision / F1 | 0.625 / 0.368 / 0.793 / 0.538 / 0.438 ¹ | 0.750 / 0.556 / 0.867 / 0.714 / 0.625 ³ (ROC AUC 0.733) |
 | Runtime | | about 0.35 s per slice (Apple-silicon Mac) |
 
-¹ 5-fold cross-validation grouped by patient. ² has_kidney is trivially separated: its negatives are
-all-zero feature rows standing for images without a kidney (15 in training, 5 in test); the one miss is a
-test slice whose segmentation came out empty. ³ has_tumor = tumour or cyst on the slice, real images only;
+¹ 5-fold cross-validation grouped by patient. ² has_kidney's negatives are 20 real slices without a
+kidney from the same patients (15 training, 5 test), taken 20–40 mm above or below the kidneys. On the 12
+where the pipeline keeps nothing, k-NN is always right; on the 8 where it keeps a false kidney region, k-NN
+calls 7 "kidney". The one missed kidney is a test slice whose segmentation came out empty. ³ has_tumor =
+tumour or cyst on the slice, kidney slices only;
 only 9 of the 24 test slices are positive, so the test scores are noisy (cross-validated F1 is 0.44).
 One patient in each split has a very large kidney tumour (cases 12 and 37) and accounts for most of the
 errors; without them the mean Dice is 0.843 (training) and 0.827 (test) — see
@@ -138,16 +140,17 @@ Run the scripts in this order (`run_all.py` does it for you):
 
 | Step | Phase | Script | What it does |
 |---|---|---|---|
-| 1 | Data | `scripts/step1_prepare_data.py` | 6 axial slices per patient across each kidney (skipping the outer 10%), 8/4 split by patient |
+| 1 | Data | `scripts/step1_prepare_data.py` | 6 axial slices per patient across each kidney (skipping the outer 10%), 8/4 split by patient; for Phase 3, 20 slices without a kidney from the same patients |
 | 2 | Phase 1: enhancement | `scripts/step2_compare_enhancement.py` | normalisation check; tunes and compares six enhancement algorithms (PSNR, CNR) and applies the choice rule |
 | 3 | Phase 2: segmentation | `scripts/step3_compare_segmentation.py` | background removal, kidney zones; tunes and compares global thresholding and Canny (Dice, IoU) |
-| 4 | Phase 3: features | `scripts/phase3_make_rows.py` | the feature table: 30 shared features per image + 20 all-zero rows |
+| 4 | Phase 3: features | `scripts/phase3_make_rows.py` | the feature table: 30 shared features per image (72 kidney slices + 20 no-kidney slices) |
 | 5 | Phase 3: classification | `scripts/phase3_train_classifier.py` | nine classifiers compared (grouped cross-validation, test), k-NN models for has_kidney and has_tumor, feature importance |
 | 6 | All phases: final evaluation | `scripts/step5_evaluate_test_set.py` | final evaluation, failure analysis, export of the training and test slices |
 
 Without the download, steps 2, 3, 5 and 6 still run: they read the slices from
 `sample_training_images/` and `sample_test_images/`, which are the same files that step 1 writes to
-`data/slices/`. Steps 1 and 4 need the downloaded volumes.
+`data/slices/`. Steps 1 and 4 need the downloaded volumes (step 4 also reads the no-kidney slices that
+step 1 writes to `data/no_kidney_slices/`; Phases 1 and 2 never use them).
 
 Python 3.12, 3.13 or 3.14 on macOS, Windows or Linux. `requirements.txt` pins exact library versions so
 every computer gets the same numbers — numpy, SciPy, scikit-image, OpenCV, scikit-learn, nibabel,
@@ -214,8 +217,11 @@ descriptors in pixels (area, perimeter-to-area ratio, compactness, circularity, 
 1973) — and 4 grey-level statistics (mean, variance, skewness, kurtosis). They are measured on the whole
 slice stretched to 0–255 between its own 0.5th and 99.5th percentiles (no Hounsfield-unit window), with
 the slice and mask mirrored left–right into the team's shared orientation; two kidneys are measured
-separately and averaged, and an empty mask gives all zeros. The feature table has one row per image plus
-20 all-zero rows for images without a kidney (15 training, 5 test).
+separately and averaged, and an empty mask gives all zeros. The feature table has one row per image: the
+72 kidney slices and 20 slices without a kidney (15 training, 5 test). The no-kidney slices come from the
+same patients, 20 mm (or 40 mm) above or below the kidneys, so they show the liver, spleen, stomach or bowel
+next to them; they go through exactly the same pipeline, so their features describe whatever the
+segmentation wrongly keeps there, or are all zero when it keeps nothing.
 
 The classification follows an example classification notebook step by step, adapted to this table:
 median imputation and standardisation fitted on the training rows only, then nine classifiers with the
@@ -224,7 +230,7 @@ random forest, extra trees, Gaussian naive Bayes and histogram gradient boosting
 cross-validation grouped by patient (Kohavi, 1995) and once on the test set. Train and test come from the
 patient split, not a random split. **My classifier is k-NN with k = 7** (Cover & Hart, 1967), fixed in
 advance; the other eight are a comparison, and no model is picked by its test score. Two labels:
-*has_kidney* (the main target, all rows) and *has_tumor* (tumour or cyst on the slice, real images only).
+*has_kidney* (the main target, all rows) and *has_tumor* (tumour or cyst on the slice, kidney slices only).
 Features are ranked by Random Forest importance (Breiman, 2001) on has_tumor, with |Cohen's d| (Cohen,
 1988) alongside.
 
@@ -242,8 +248,12 @@ Features are ranked by Random Forest importance (Breiman, 2001) on has_tumor, wi
   and nothing is kept (test Dice 0.482 overall vs 0.732 for Canny).
 - **Large tumours are the main failure.** Slices with tumour or cyst score 0.72 (training) and 0.55 (test)
   against 0.86 and 0.84 without; a kidney with a tumour of 8–9 cm has neither a kidney-sized nor a closed outline.
-- **has_kidney is easy; has_tumor is not.** All eight real classifiers score the same on has_kidney,
-  because the all-zero rows separate trivially. On has_tumor, k-NN's cross-validated sensitivity is 0.37
+- **has_kidney fails where segmentation fails.** On a no-kidney slice where the pipeline keeps nothing,
+  every feature is 0 and k-NN is always right. On the 8 of 20 where it keeps a false kidney region, that
+  region has a kidney-like size, shape and texture, and k-NN calls 7 of them "kidney": specificity 0.60 in
+  cross-validation and 0.80 on test, with sensitivity 0.96–1.00. No classifier fully fixes this (best
+  cross-validated specificity 0.87, histogram gradient boosting), because the error is made in Phase 2.
+- **has_tumor is hard.** On has_tumor, k-NN's cross-validated sensitivity is 0.37
   (F1 0.44); the tree-based classifiers do a little better in cross-validation (decision tree F1 0.59) but
   none is reliable. GLCM correlation is the strongest single feature (|Cohen's d| 0.73 at 135°, also the
   Random Forest's top feature); GLCM energy and entropy carry almost nothing. Full comparison:

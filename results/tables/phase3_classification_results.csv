@@ -1,5 +1,5 @@
 target,evaluation,rows_used,n_neighbors,n_rows,n_positive,true_negatives,false_positives,false_negatives,true_positives,accuracy,sensitivity,specificity,precision,f1,roc_auc
-has_kidney,cross-validation (training),"my rows, incl. all-zero",7,63,48,15,0,0,48,1.0,1.0,1.0,1.0,1.0,
-has_kidney,test,"my rows, incl. all-zero",7,29,24,5,0,1,23,0.9655,0.9583,1.0,1.0,0.9787,0.9792
-has_tumor,cross-validation (training),my real rows (no all-zero),7,48,19,23,6,12,7,0.625,0.3684,0.7931,0.5385,0.4375,
-has_tumor,test,my real rows (no all-zero),7,24,9,13,2,4,5,0.75,0.5556,0.8667,0.7143,0.625,0.7333
+has_kidney,cross-validation (training),"my rows, kidney + no-kidney slices",7,63,48,9,6,0,48,0.9048,1.0,0.6,0.8889,0.9412,
+has_kidney,test,"my rows, kidney + no-kidney slices",7,29,24,4,1,1,23,0.931,0.9583,0.8,0.9583,0.9583,0.8458
+has_tumor,cross-validation (training),"my kidney rows only, has_kidney = 1",7,48,19,23,6,12,7,0.625,0.3684,0.7931,0.5385,0.4375,
+has_tumor,test,"my kidney rows only, has_kidney = 1",7,24,9,13,2,4,5,0.75,0.5556,0.8667,0.7143,0.625,0.7333

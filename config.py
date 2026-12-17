@@ -22,6 +22,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_DIR = PROJECT_ROOT / "data"                # symlink -> data.nosync (kept out of iCloud)
 RAW_DIR = DATA_DIR / "raw"                      # KiTS23 volumes: raw/case_000XX/imaging.nii.gz + segmentation.nii.gz
 SLICES_DIR = DATA_DIR / "slices"                # the 72 extracted 2D slices (.npz, format in README.md)
+NO_KIDNEY_SLICES_DIR = DATA_DIR / "no_kidney_slices"  # the 20 slices WITHOUT a kidney, for Phase 3 only (same .npz format)
 SLICE_FILE_NAME = "case_{case:05d}_slice_{slice:03d}.npz"  # e.g. case_00012_slice_045.npz
 SPLIT_FILE = DATA_DIR / "split.json"            # which patients are train / test
 
@@ -30,6 +31,7 @@ FIGURES_DIR = RESULTS_DIR / "figures"           # every figure (PNG)
 TABLES_DIR = RESULTS_DIR / "tables"             # every CSV of numbers (PSNR, Dice, CV scores...)
 MODELS_DIR = PROJECT_ROOT / "models"            # the trained scaler + k-NN, and learned seed offsets
 DATASET_SUMMARY_CSV = TABLES_DIR / "step1_dataset_summary.csv"  # one row per slice (written by step1)
+NO_KIDNEY_SUMMARY_CSV = TABLES_DIR / "step1_no_kidney_slices.csv"  # one row per no-kidney slice (written by step1)
 
 # Where KiTS23 is downloaded from (same sources the official kits23 repo uses).
 KITS23_IMAGE_URL = "https://huggingface.co/datasets/neheller/KiTS-Challenge-Imaging/resolve/main/images/case_{case:05d}.nii.gz"
@@ -310,26 +312,37 @@ MIN_TRAINING_MEAN_DICE = 0.75
 # (src/phase3_classification.py). The feature settings (32 GLCM grey levels, distance 1) belong
 # to the shared function and stay there, unchanged. No HU anywhere.
 
-# All-zero rows: images without a kidney, represented by all-zero features with both
-# labels 0 (the feature table's layout). Some go to the test set so that it contains
-# negatives and specificity can be calculated for has_kidney.
-N_ALL_ZERO_ROWS_TRAIN = 15
-N_ALL_ZERO_ROWS_TEST = 5
+# Images WITHOUT a kidney (the "no" rows of has_kidney): real CT slices from my own patients,
+# taken above or below the kidneys, so the classifier must tell a kidney from the organs around
+# it. They replace the earlier all-zero filler rows. Each split takes them from its own
+# patients only (training slices from training patients, test slices from test patients).
+# Some go to the test set so that it contains negatives and specificity can be calculated.
+# 15 + 5 = 20 keeps the same counts as the earlier all-zero rows (the lecturer: 10-20 images
+# without the organ).
+N_NO_KIDNEY_SLICES_TRAIN = 15
+N_NO_KIDNEY_SLICES_TEST = 5
+# How far beyond the top and bottom of the kidneys to take them, in mm, in order of
+# preference: every patient's 20 mm slices are used before any 40 mm slice. 20 mm is clear of
+# the kidney's tip (4 slices on a 5 mm scan) but still in the abdomen (liver, spleen and
+# stomach above the kidneys, bowel below), so the images look like the kidney slices around
+# them. Further away gives easier negatives (40 mm above can already be in the chest); closer
+# would risk the kidney's very tip.
+NO_KIDNEY_DISTANCES_MM = (20, 40)
 
-# Cross-validation folds. Folds hold out whole patients (GroupKFold); each all-zero row
-# is its own group, so it can sit in any fold.
+# Cross-validation folds. Folds hold out whole patients (GroupKFold): a patient's kidney and
+# no-kidney slices always sit in the same fold.
 CV_FOLDS = 5
 
-# The feature table, written by scripts/phase3_make_rows.py: one row per image + the
-# all-zero rows above (15 train / 5 test).
+# The feature table, written by scripts/phase3_make_rows.py: one row per image, the 72 kidney
+# slices and the 20 no-kidney slices (15 train / 5 test).
 SHARED_FEATURE_TABLE_CSV = TABLES_DIR / "phase3_shared_features.csv"
 
 # Classifiers on the shared rows (scripts/phase3_train_classifier.py), following the example
 # notebook Credit_Risk_Multiclass_Classification_Level3.ipynb. Its 9 classifiers, their
 # settings and SEED = 73 are kept unchanged inside that script on purpose (k-NN: 7 neighbours,
 # not tuned); only CV_FOLDS (5) above is shared. My classifier is k-NN.
-#   has_kidney - my organ's label, the main target: all my rows, including the all-zero rows
-#   has_tumor  - my real rows only (kidney-mask features vs tumour)
+#   has_kidney - my organ's label, the main target: all my rows (kidney and no-kidney slices)
+#   has_tumor  - my kidney rows only (has_kidney = 1; kidney-mask features vs tumour)
 #   own_organ  - only when the input table also holds other members' rows: trained on every
 #                training row (target = has_kidney on kidney rows, has_tumor on tumour rows),
 #                tested on my test rows

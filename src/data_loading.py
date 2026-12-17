@@ -10,8 +10,12 @@ Steps (all called from scripts/step1_prepare_data.py):
        top and bottom, skipping a 10% margin at each end         -> find_kidney_slice_range, choose_slice_indices
     5. save each slice so later steps never reopen the volumes   -> save_slice, load_slice
     6. split the patients 8 train / 4 test with a fixed seed     -> split_patients_train_test, save_split
+    7. for Phase 3, pick slices WITHOUT a kidney from the same
+       patients (above and below the kidneys) and save them in
+       their own folder                                          -> choose_no_kidney_slices, save_no_kidney_slices
 
-Later steps only need load_split("train") / load_split("test").
+Later steps only need load_split("train") / load_split("test"); Phase 3 also uses
+load_no_kidney_split("train") / load_no_kidney_split("test").
 
 Dataset reference:
     Heller, N., Isensee, F., Trofimova, D., et al. (2023). The KiTS21 challenge:
@@ -204,13 +208,17 @@ def choose_slice_indices(first_slice: int, last_slice: int,
 # -----------------------------------------------------------------------------
 # 5. Save / load single slices
 # -----------------------------------------------------------------------------
-def slice_file_path(case_id: int, slice_index: int) -> Path:
-    """Path of one saved slice, e.g. data/slices/case_00012_slice_045.npz."""
-    return config.SLICES_DIR / config.SLICE_FILE_NAME.format(case=case_id, slice=slice_index)
+def slice_file_path(case_id: int, slice_index: int, folder: Path = config.SLICES_DIR) -> Path:
+    """Path of one saved slice, e.g. data/slices/case_00012_slice_045.npz.
+
+    folder: config.SLICES_DIR (the 72 kidney slices, the default) or
+    config.NO_KIDNEY_SLICES_DIR (the slices without a kidney, Phase 3 only).
+    """
+    return folder / config.SLICE_FILE_NAME.format(case=case_id, slice=slice_index)
 
 
 def save_slice(case_id: int, slice_index: int, hu_slice: np.ndarray, label_slice: np.ndarray,
-               pixel_spacing: tuple[float, float]) -> Path:
+               pixel_spacing: tuple[float, float], folder: Path = config.SLICES_DIR) -> Path:
     """Save one 2D slice (raw HU + ground truth + metadata) as a compressed .npz.
 
     Contents (format also documented in README.md):
@@ -225,6 +233,7 @@ def save_slice(case_id: int, slice_index: int, hu_slice: np.ndarray, label_slice
         case_id, slice_index: identify the slice.
         hu_slice: 2D HU array.  label_slice: 2D label array (0-3).
         pixel_spacing: (row_mm, col_mm).
+        folder: where to save (config.SLICES_DIR by default; see slice_file_path).
     Outputs:
         Path of the saved file.
     """
@@ -233,7 +242,7 @@ def save_slice(case_id: int, slice_index: int, hu_slice: np.ndarray, label_slice
     if not np.array_equal(hu_slice, np.round(hu_slice)):
         raise ValueError(f"case {case_id} slice {slice_index}: HU values are not whole numbers")
 
-    path = slice_file_path(case_id, slice_index)
+    path = slice_file_path(case_id, slice_index, folder)
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         path,
@@ -334,5 +343,118 @@ def load_split(split: str) -> list[dict]:
     slices = []
     for case_id in case_ids:
         for path in sorted(config.SLICES_DIR.glob(f"case_{case_id:05d}_slice_*.npz")):
+            slices.append(load_slice(path))
+    return slices
+
+
+# -----------------------------------------------------------------------------
+# 7. Slices WITHOUT a kidney (Phase 3 only)
+# -----------------------------------------------------------------------------
+# Phase 3's has_kidney classifier needs images with no kidney (label 0). These are real CT
+# slices from my own patients, taken a set distance above the top or below the bottom of the
+# kidneys (config.NO_KIDNEY_DISTANCES_MM). They are kept in their own folder,
+# config.NO_KIDNEY_SLICES_DIR, so Phases 1 and 2 (which read config.SLICES_DIR through
+# load_split) never see them: there is no kidney in them to segment or score.
+def no_kidney_candidates(case_id: int) -> list[dict]:
+    """Every slice of one patient that may be used as a no-kidney image.
+
+    For each distance in config.NO_KIDNEY_DISTANCES_MM: the slice that far above the first
+    kidney slice and the slice that far below the last one, if the scan reaches that far.
+    Only the label volume is read (the CT values are not needed to choose).
+
+    Example: kidney on slices 11-39 of a 5 mm scan -> 20 mm = 4 slices -> slices 7 (above)
+    and 43 (below); 40 mm = 8 slices -> slices 3 and 47.
+
+    Inputs:
+        case_id: KiTS23 case number.
+    Outputs:
+        List of dicts, one per slice inside the scan: case_id, slice_index, position
+        ("above" / "below"), target_mm (20 or 40), distance_mm (the real distance, a whole
+        number of slices), kidney_first_slice, kidney_last_slice.
+    """
+    label_image = reorient_to_display_orientation(nib.load(case_folder(case_id) / "segmentation.nii.gz"))
+    label_volume = np.asarray(label_image.dataobj).astype(np.uint8)
+    slice_thickness_mm = float(label_image.header.get_zooms()[0])     # distance between slices
+    first_slice, last_slice = find_kidney_slice_range(make_whole_kidney_mask(label_volume))
+    n_slices = label_volume.shape[0]
+
+    candidates = []
+    for target_mm in config.NO_KIDNEY_DISTANCES_MM:
+        step = int(round(target_mm / slice_thickness_mm))             # the distance in slices
+        for position, slice_index in (("above", first_slice - step), ("below", last_slice + step)):
+            if 0 <= slice_index < n_slices:                           # the scan must reach that far
+                candidates.append({"case_id": case_id, "slice_index": slice_index, "position": position,
+                                   "target_mm": target_mm, "distance_mm": round(step * slice_thickness_mm, 2),
+                                   "kidney_first_slice": first_slice, "kidney_last_slice": last_slice})
+    return candidates
+
+
+def choose_no_kidney_slices(case_ids: list[int], n_wanted: int) -> list[dict]:
+    """Choose n_wanted no-kidney slices from the given patients, spread over the patients.
+
+    Order: every patient's slice 20 mm above the kidneys, then every patient's slice 20 mm
+    below, then 40 mm above, then 40 mm below (config.NO_KIDNEY_DISTANCES_MM), patients in
+    case order, stopping as soon as n_wanted are chosen. So each patient gives one or two
+    slices, and the nearer distance is always used up first. A patient whose scan stops
+    too soon is simply skipped at that step.
+
+    Inputs:
+        case_ids: the patients of one split (training or test).
+        n_wanted: how many slices (config.N_NO_KIDNEY_SLICES_TRAIN or _TEST).
+    Outputs:
+        List of n_wanted candidate dicts (see no_kidney_candidates), in the order chosen.
+    """
+    candidates = [c for case_id in sorted(case_ids) for c in no_kidney_candidates(case_id)]
+    chosen = []
+    for target_mm in config.NO_KIDNEY_DISTANCES_MM:
+        for position in ("above", "below"):
+            for candidate in candidates:                              # already in case order
+                if candidate["target_mm"] == target_mm and candidate["position"] == position:
+                    if len(chosen) < n_wanted:
+                        chosen.append(candidate)
+    if len(chosen) < n_wanted:
+        raise ValueError(f"only {len(chosen)} no-kidney slices available in cases {case_ids}, {n_wanted} wanted")
+    return chosen
+
+
+def save_no_kidney_slices(chosen: list[dict]) -> None:
+    """Cut the chosen slices out of their CT volumes and save them to config.NO_KIDNEY_SLICES_DIR.
+
+    Same .npz format as the kidney slices (save_slice); their kidney_mask is all 0. Each
+    volume is loaded once. Stops with an error if a chosen slice has any kidney, tumour or
+    cyst label, so a no-kidney image can never contain a kidney.
+
+    Inputs:
+        chosen: slices from choose_no_kidney_slices.
+    Outputs:
+        None (writes one .npz per slice).
+    """
+    for case_id in sorted({c["case_id"] for c in chosen}):
+        hu_volume, label_volume, pixel_spacing = load_volume(case_id)
+        for candidate in [c for c in chosen if c["case_id"] == case_id]:
+            slice_index = candidate["slice_index"]
+            label_slice = label_volume[slice_index]
+            if make_whole_kidney_mask(label_slice).any():
+                raise ValueError(f"case {case_id} slice {slice_index} has kidney labels; it cannot be a no-kidney image")
+            save_slice(case_id, slice_index, hu_volume[slice_index], label_slice, pixel_spacing,
+                       folder=config.NO_KIDNEY_SLICES_DIR)
+
+
+def load_no_kidney_split(split: str) -> list[dict]:
+    """Load the saved no-kidney slices of one split (Phase 3 only).
+
+    Inputs:
+        split: "train" or "test".
+    Outputs:
+        List of slice dicts (see load_slice), sorted by case then slice number.
+    """
+    if split not in ("train", "test"):
+        raise ValueError('split must be "train" or "test"')
+    if not config.NO_KIDNEY_SLICES_DIR.exists():
+        raise FileNotFoundError("No no-kidney slices: run scripts/step1_prepare_data.py first "
+                                f"(it creates {config.NO_KIDNEY_SLICES_DIR.relative_to(config.PROJECT_ROOT)}).")
+    slices = []
+    for case_id in load_split_case_ids()[split]:
+        for path in sorted(config.NO_KIDNEY_SLICES_DIR.glob(f"case_{case_id:05d}_slice_*.npz")):
             slices.append(load_slice(path))
     return slices

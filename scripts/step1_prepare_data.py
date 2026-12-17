@@ -9,10 +9,15 @@ What it does:
        picks 6 evenly spaced slices, skipping the outer 10% at the top and bottom
     3. saves each slice to data/slices/case_000XX_slice_YYY.npz (format in README.md)
     4. splits the patients 8 train / 4 test (seed 42) and saves data/split.json
+    5. for Phase 3, saves 20 slices WITHOUT a kidney from the same patients (15 from the
+       training patients, 5 from the test patients), taken 20 mm (then 40 mm) above or below
+       the kidneys, to data/no_kidney_slices/ (same format; Phases 1-2 never read them)
 
 Outputs:
-    results/figures/step1_all_slices_overview.png - all 72 slices, green = ground-truth kidney
-    results/tables/step1_dataset_summary.csv      - one row per slice
+    results/figures/step1_all_slices_overview.png       - all 72 slices, green = ground-truth kidney
+    results/tables/step1_dataset_summary.csv            - one row per slice
+    results/figures/step1_no_kidney_slices_overview.png - the 20 no-kidney slices
+    results/tables/step1_no_kidney_slices.csv           - one row per no-kidney slice
 
 Safe to re-run: downloads are skipped and slice files are simply rewritten.
 """
@@ -118,6 +123,56 @@ def save_overview_figure(summary: pd.DataFrame, output_path: Path) -> None:
     plt.close(figure)
 
 
+def extract_and_save_no_kidney_slices(train_ids: list[int], test_ids: list[int]) -> pd.DataFrame:
+    """Choose and save the no-kidney slices of both splits, each from its own patients.
+
+    Inputs:
+        train_ids, test_ids: the patient split.
+    Outputs:
+        Summary table, one row per no-kidney slice (split, case, slice, above/below, distance).
+    """
+    rows = []
+    for split, case_ids, n_wanted in (("train", train_ids, config.N_NO_KIDNEY_SLICES_TRAIN),
+                                      ("test", test_ids, config.N_NO_KIDNEY_SLICES_TEST)):
+        chosen = data_loading.choose_no_kidney_slices(case_ids, n_wanted)
+        data_loading.save_no_kidney_slices(chosen)
+        for candidate in chosen:
+            rows.append({"split": split, **candidate,
+                         "file": config.SLICE_FILE_NAME.format(case=candidate["case_id"],
+                                                               slice=candidate["slice_index"])})
+    return pd.DataFrame(rows)
+
+
+def save_no_kidney_overview_figure(summary: pd.DataFrame, output_path: Path) -> None:
+    """Draw the no-kidney slices in a grid (same display as the kidney overview, no outline).
+
+    Inputs:
+        summary: the no-kidney summary table (from extract_and_save_no_kidney_slices).
+        output_path: where to save the PNG.
+    Outputs:
+        None (writes the figure).
+    """
+    n_columns = 5
+    n_rows = int(np.ceil(len(summary) / n_columns))
+    figure, axes = plt.subplots(n_rows, n_columns, figsize=(n_columns * 2.4, n_rows * 2.8))
+    for axis, (_, row) in zip(axes.ravel(), summary.iterrows()):
+        slice_data = data_loading.load_slice(data_loading.slice_file_path(
+            row["case_id"], row["slice_index"], folder=config.NO_KIDNEY_SLICES_DIR))
+        axis.imshow(normalise_by_contrast_stretching(slice_data["hu"]), cmap="gray", vmin=0, vmax=255)
+        title_colour = "tab:blue" if row["split"] == "train" else "tab:red"
+        axis.set_title(f"case {row['case_id']} | slice {row['slice_index']} | {row['split']}\n"
+                       f"{row['distance_mm']:g} mm {row['position']} the kidneys", fontsize=7, color=title_colour)
+    for axis in axes.ravel():
+        axis.axis("off")
+
+    figure.suptitle(f"The {len(summary)} no-kidney slices for Phase 3 (full-range contrast stretching). "
+                    "Blue title = train, red = test.", fontsize=10)
+    figure.tight_layout(rect=(0, 0, 1, 0.97))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    figure.savefig(output_path, dpi=config.FIGURE_DPI)
+    plt.close(figure)
+
+
 def main() -> None:
     # 1. Download (skips what is already there).
     print("1) Downloading KiTS23 cases", config.CASE_IDS)
@@ -153,6 +208,20 @@ def main() -> None:
     overview_path = config.FIGURES_DIR / "step1_all_slices_overview.png"
     save_overview_figure(summary, overview_path)
     print(f"5) Overview figure: {overview_path.relative_to(config.PROJECT_ROOT)}")
+
+    # 7. Slices without a kidney, for Phase 3 (each split from its own patients).
+    print(f"\n6) No-kidney slices for Phase 3 ({config.N_NO_KIDNEY_SLICES_TRAIN} train, "
+          f"{config.N_NO_KIDNEY_SLICES_TEST} test; {config.NO_KIDNEY_DISTANCES_MM} mm above / below the kidneys)")
+    no_kidney = extract_and_save_no_kidney_slices(train_ids, test_ids)
+    for _, row in no_kidney.iterrows():
+        print(f"   {row['split']:5s} case {row['case_id']:05d} slice {row['slice_index']:3d}: "
+              f"{row['distance_mm']:g} mm {row['position']} (kidney on slices "
+              f"{row['kidney_first_slice']}-{row['kidney_last_slice']})")
+    no_kidney.to_csv(config.NO_KIDNEY_SUMMARY_CSV, index=False)
+    no_kidney_figure_path = config.FIGURES_DIR / "step1_no_kidney_slices_overview.png"
+    save_no_kidney_overview_figure(no_kidney, no_kidney_figure_path)
+    print(f"   table: {config.NO_KIDNEY_SUMMARY_CSV.relative_to(config.PROJECT_ROOT)}; "
+          f"figure: {no_kidney_figure_path.relative_to(config.PROJECT_ROOT)}")
 
 
 if __name__ == "__main__":
